@@ -8,11 +8,88 @@ const HOST = 'net.insidemedia.abw.po_check';
 let polling = false;
 let pollAgain = false;
 let watchPort = null;
+let watchRpcEnabled = false;
+let rpcPort = null;
+let rpcIdleTimer;
+let rpcInFlight = Promise.resolve();
+let rpcPendingResolve = null;
+let rpcPendingReject = null;
 let retryWatchAfter = 0;
 let reconnectTimer;
 let prismaReadyRevision = 0;
 const activeJobs = new Set();
 const pausedJobs = new Map();
+
+function closeRpcPort() {
+    clearTimeout(rpcIdleTimer);
+    rpcIdleTimer = undefined;
+    const port = rpcPort;
+    rpcPort = null;
+    if (rpcPendingReject) {
+        const reject = rpcPendingReject;
+        rpcPendingResolve = null;
+        rpcPendingReject = null;
+        reject(new Error('Native RPC port closed'));
+    }
+    port?.disconnect?.();
+}
+
+function getRpcPort() {
+    if (rpcPort) return rpcPort;
+    const port = chrome.runtime.connectNative(HOST);
+    rpcPort = port;
+    port.onMessage.addListener(reply => {
+        if (rpcPort !== port) return;
+        const resolve = rpcPendingResolve;
+        rpcPendingResolve = null;
+        rpcPendingReject = null;
+        resolve?.(reply);
+    });
+    port.onDisconnect.addListener(() => {
+        void chrome.runtime?.lastError;
+        if (rpcPort !== port) return;
+        rpcPort = null;
+        clearTimeout(rpcIdleTimer);
+        rpcIdleTimer = undefined;
+        if (rpcPendingReject) {
+            const reject = rpcPendingReject;
+            rpcPendingResolve = null;
+            rpcPendingReject = null;
+            reject(new Error('Native RPC port disconnected'));
+        }
+    });
+    return port;
+}
+
+function sendNativeRpc(payload) {
+    if (!watchRpcEnabled || !chrome.runtime?.connectNative) {
+        return chrome.runtime.sendNativeMessage(HOST, payload);
+    }
+    const run = async () => {
+        clearTimeout(rpcIdleTimer);
+        try {
+            const port = getRpcPort();
+            return await new Promise((resolve, reject) => {
+                rpcPendingResolve = resolve;
+                rpcPendingReject = reject;
+                port.postMessage(payload);
+            });
+        } catch (err) {
+            if (chrome.runtime?.sendNativeMessage) {
+                return chrome.runtime.sendNativeMessage(HOST, payload);
+            }
+            throw err;
+        } finally {
+            clearTimeout(rpcIdleTimer);
+            if (rpcPort) {
+                rpcIdleTimer = setTimeout(closeRpcPort, 15000);
+            }
+        }
+    };
+    const next = rpcInFlight.then(run, run);
+    rpcInFlight = next.then(() => {}, () => {});
+    return next;
+}
 
 function parseBooking(raw) {
     const booking = Object.fromEntries(['media', 'client', 'product', 'po', 'start', 'end', 'total', 'plan']
@@ -83,7 +160,7 @@ function dispatchJob(job, tasks, work) {
 
 async function runPoJob(job, tab, context, canReportProgress) {
     const message = (action, status) =>
-        chrome.runtime.sendNativeMessage(HOST, { action, id: job.id, status });
+        sendNativeRpc({ action, id: job.id, status });
     const readyRevision = prismaReadyRevision;
     if (canReportProgress) {
         if (!parseBooking(job.booking)) {
@@ -116,42 +193,47 @@ async function runPoJob(job, tab, context, canReportProgress) {
     }
 }
 
+async function processPollResponse(pollResponse) {
+    const tasks = [];
+    const jobs = Array.isArray(pollResponse?.jobs) ? pollResponse.jobs : [];
+    const financeJobs = Array.isArray(pollResponse?.financeJobs) ? pollResponse.financeJobs : [];
+    const currentIds = new Set(jobs.map(job => job.id));
+    for (const id of pausedJobs.keys()) {
+        if (!currentIds.has(id)) pausedJobs.delete(id);
+    }
+    if (jobs.length || financeJobs.length) {
+        const tabs = (await chrome.tabs.query({})).filter(tab => !tab.incognito);
+        tabs.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+        const tab = tabs.find(candidate => campaignContext(candidate));
+        const context = campaignContext(tab);
+        for (const job of jobs.slice(0, 8)) {
+            dispatchJob(job, tasks, () => runPoJob(job, tab, context, pollResponse.poProgress === true));
+        }
+        for (const job of financeJobs.slice(0, 4)) {
+            dispatchJob(job, tasks, async () => {
+                const stored = chrome.storage?.sync?.get
+                    ? await chrome.storage.sync.get({ abwFinanceSyncEnabled: false })
+                    : { abwFinanceSyncEnabled: true };
+                const result = stored?.abwFinanceSyncEnabled === true
+                    ? await runFinanceBridgeJob(job, tabs, context, chrome.scripting)
+                    : { ok: false, error: 'Enable "ABW Finance Sync (Beta)" in Ops Toolshed Settings -> Advanced first.' };
+                await sendNativeRpc({ action: 'complete_finance', id: job.id, result });
+            });
+        }
+    }
+    await Promise.allSettled(tasks);
+}
+
 export async function pollAutomaticPoChecks() {
-    if (!chrome.runtime.sendNativeMessage) return;
+    if (!chrome.runtime?.sendNativeMessage && !chrome.runtime?.connectNative) return;
     if (polling) {
         pollAgain = true;
         return;
     }
     polling = true;
-    const tasks = [];
+    let pollResponse = null;
     try {
-        const pollResponse = await chrome.runtime.sendNativeMessage(HOST, { action: 'poll', poProgress: true });
-        const jobs = Array.isArray(pollResponse?.jobs) ? pollResponse.jobs : [];
-        const financeJobs = Array.isArray(pollResponse?.financeJobs) ? pollResponse.financeJobs : [];
-        const currentIds = new Set(jobs.map(job => job.id));
-        for (const id of pausedJobs.keys()) {
-            if (!currentIds.has(id)) pausedJobs.delete(id);
-        }
-        if (jobs.length || financeJobs.length) {
-            const tabs = (await chrome.tabs.query({})).filter(tab => !tab.incognito);
-            tabs.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
-            const tab = tabs.find(candidate => campaignContext(candidate));
-            const context = campaignContext(tab);
-            for (const job of jobs.slice(0, 8)) {
-                dispatchJob(job, tasks, () => runPoJob(job, tab, context, pollResponse.poProgress === true));
-            }
-            for (const job of financeJobs.slice(0, 4)) {
-                dispatchJob(job, tasks, async () => {
-                    const stored = chrome.storage?.sync?.get
-                        ? await chrome.storage.sync.get({ abwFinanceSyncEnabled: false })
-                        : { abwFinanceSyncEnabled: true };
-                    const result = stored?.abwFinanceSyncEnabled === true
-                        ? await runFinanceBridgeJob(job, tabs, context, chrome.scripting)
-                        : { ok: false, error: 'Enable "ABW Finance Sync (Beta)" in Ops Toolshed Settings -> Advanced first.' };
-                    await chrome.runtime.sendNativeMessage(HOST, { action: 'complete_finance', id: job.id, result });
-                });
-            }
-        }
+        pollResponse = await sendNativeRpc({ action: 'poll', poProgress: true });
     } catch (err) {
         // The ABW helper is optional and may not have been paired on this machine.
         console.warn('[ABW Bridge] poll error:', err?.message || err);
@@ -162,7 +244,7 @@ export async function pollAutomaticPoChecks() {
             void pollAutomaticPoChecks();
         }
     }
-    await Promise.allSettled(tasks);
+    if (pollResponse) await processPollResponse(pollResponse);
 }
 
 function startNativeWatch() {
@@ -186,10 +268,17 @@ function startNativeWatch() {
                 return;
             }
             acknowledged = true;
-            if (reply.changed) void pollAutomaticPoChecks();
-            port.postMessage({ action: 'watch' });
+            if (reply.rpc === true) watchRpcEnabled = true;
+            if (reply.changed) {
+                if (Array.isArray(reply.jobs)) {
+                    void processPollResponse(reply);
+                } else {
+                    void pollAutomaticPoChecks();
+                }
+            }
+            port.postMessage({ action: 'watch', includeJobs: true, poProgress: true });
         });
-        port.postMessage({ action: 'watch' });
+        port.postMessage({ action: 'watch', includeJobs: true, poProgress: true });
     } catch {
         stopAutomaticPoWatch();
     }
@@ -197,9 +286,11 @@ function startNativeWatch() {
 
 export function stopAutomaticPoWatch() {
     clearTimeout(reconnectTimer);
+    watchRpcEnabled = false;
     const port = watchPort;
     watchPort = null;
     port?.disconnect();
+    closeRpcPort();
 }
 
 export function retryPoWhenPrismaReady(tab, completedNavigation = false) {

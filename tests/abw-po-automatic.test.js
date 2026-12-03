@@ -152,7 +152,7 @@ test('a native wake polls immediately and the Chrome alarm remains available', a
     try {
         await startAutomaticPoPolling();
         expect(global.chrome.alarms.create).toHaveBeenCalledWith(expect.any(String), { periodInMinutes: 0.5 });
-        expect(port.postMessage).toHaveBeenCalledWith({ action: 'watch' });
+        expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({ action: 'watch' }));
         receive({ watch: true, changed: true });
         await new Promise(resolve => setImmediate(resolve));
         expect(native).toHaveBeenCalledTimes(2);
@@ -231,4 +231,56 @@ test('accepts headroom for distinct campaigns on the same shared PO allocation',
     await expect(check(shared)).resolves.toBe('checked');
     await expect(check([shared[0], shared[0]])).resolves.toBe('review');
     await expect(check(shared.map(entry => ({ ...entry, status: 'Pending' })))).resolves.toBe('review');
+});
+
+test('dispatches inline watch jobs and reuses a persistent RPC port without extra poll spawns', async () => {
+    const previousChrome = global.chrome;
+    const previousFetch = global.fetch;
+    const job = { id: 'inline-watch-job', booking };
+    const tab = { url: 'https://go.mediaocean.com/campaign-management/?_ctx=test-context' };
+    const ports = [];
+    const sendNativeMessage = jest.fn();
+    const makePort = () => {
+        const messageListeners = [];
+        const disconnectListeners = [];
+        const port = {
+            posted: [],
+            onMessage: { addListener: fn => messageListeners.push(fn) },
+            onDisconnect: { addListener: fn => disconnectListeners.push(fn) },
+            postMessage: jest.fn(msg => {
+                port.posted.push(msg);
+                if (ports.indexOf(port) === 1) {
+                    queueMicrotask(() => messageListeners.forEach(fn => fn({ ok: true })));
+                }
+            }),
+            emitMessage: msg => messageListeners.forEach(fn => fn(msg)),
+            disconnect: jest.fn(),
+        };
+        ports.push(port);
+        return port;
+    };
+    const { startAutomaticPoPolling, stopAutomaticPoWatch } = await import('../background/abw-po-automatic.js');
+    global.chrome = {
+        alarms: { get: async () => ({ name: 'abw-automatic-po-check' }) },
+        runtime: { connectNative: jest.fn(makePort), sendNativeMessage },
+        tabs: { query: async () => [tab] },
+    };
+    global.fetch = jest.fn(async () => ({ ok: true, json: async () => [row] }));
+    try {
+        await startAutomaticPoPolling();
+        // Initial watch opens ports[0]; initial poll before rpc ack uses sendNativeMessage.
+        expect(ports.length).toBe(1);
+        ports[0].emitMessage({ watch: true, changed: true, rpc: true, jobs: [job], poProgress: true });
+        await new Promise(resolve => setTimeout(resolve, 10));
+        // rpcPort (ports[1]) is opened once and reused for both progress and complete.
+        expect(ports.length).toBe(2);
+        expect(sendNativeMessage).toHaveBeenCalledTimes(1);
+        expect(ports[0].posted[0]).toEqual({ action: 'watch', includeJobs: true, poProgress: true });
+        expect(ports[1].posted.map(msg => [msg.action, msg.status]).filter(([, s]) => s))
+            .toEqual([['progress', 'checking'], ['complete', 'checked']]);
+    } finally {
+        stopAutomaticPoWatch();
+        global.chrome = previousChrome;
+        global.fetch = previousFetch;
+    }
 });
