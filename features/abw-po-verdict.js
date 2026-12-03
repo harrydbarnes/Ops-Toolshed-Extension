@@ -1,6 +1,22 @@
 (() => {
     const cents = value => Math.round(Number(value) * 100);
     const productCode = row => String(row.productCode ?? '').trim().toUpperCase();
+    const allocationKey = row => JSON.stringify([
+        row.serial, row.startDate, row.endDate, row.amount, row.currencyCode, row.status, row.isMultiline, row.name, productCode(row),
+    ]);
+    function compareAmounts(amount, booking) {
+        const mx = cents(amount);
+        const total = cents(booking.total);
+        const plan = cents(booking.plan);
+        const sameReportedPounds = value => Number.isInteger(amount) && Math.trunc(value / 100) * 100 === mx;
+        return {
+            difference: mx - total,
+            room: mx - plan,
+            totalMatches: mx === total || sameReportedPounds(total),
+            planCovered: mx >= plan || sameReportedPounds(plan),
+        };
+    }
+
     const lookupBody = ({ media, client, product, start, end }) => JSON.stringify({
         clientBusinessKey: ['UK', 'A1', media, client].join('|'),
         mediaCode: media,
@@ -29,6 +45,16 @@
         if (!matches.length) issues.add('PO not found for the booking codes and dates');
         else if (!eligible.length) issues.add(product ? 'Briefed product is outside the PO allocation' : 'Choose a product from the PO allocation');
         if (eligible.length) matches = eligible;
+        const campaignCodes = new Map();
+        for (const row of matches) {
+            const code = String(row.estimateCode ?? '').trim();
+            if (!code) continue;
+            const key = allocationKey(row);
+            if (!campaignCodes.has(key)) campaignCodes.set(key, new Set());
+            campaignCodes.get(key).add(code);
+        }
+        const sharedAllocations = new Set([...campaignCodes].filter(([, codes]) => codes.size > 1).map(([key]) => key));
+        const shared = matches.some(row => sharedAllocations.has(allocationKey(row)));
         for (const row of matches) {
             if (!/^approved$/i.test(row.status)) issues.add('PO approval is unverified');
             if (row.isMultiline) issues.add('Verify the applicable allocation line in MX');
@@ -38,13 +64,16 @@
             if (row.currencyCode !== 'GBP' || !Number.isFinite(row.amount)) {
                 issues.add('MX amount or currency cannot be compared');
             } else {
-                const amount = cents(row.amount);
-                if (amount !== cents(booking.total)) issues.add('MX amount differs from the Wrike PO total');
-                if (amount < cents(booking.plan)) issues.add('Media plan exceeds the MX amount');
+                const amounts = compareAmounts(row.amount, booking);
+                const sharedAllocation = sharedAllocations.has(allocationKey(row));
+                if (!amounts.totalMatches && !(sharedAllocation && amounts.difference > 0)) {
+                    issues.add('MX amount differs from the Wrike PO total');
+                }
+                if (!amounts.planCovered) issues.add('Media plan exceeds the MX amount');
             }
         }
-        return { matches, alternateReference, anyProduct, allowedProducts, productEligible: eligible.length > 0, status: issues.size ? 'review' : 'checked', issues: [...issues] };
+        return { matches, alternateReference, anyProduct, allowedProducts, productEligible: eligible.length > 0, shared, status: issues.size ? 'review' : 'checked', issues: [...issues] };
     }
 
-    globalThis.abwPoVerdict = { compare, lookupBody, productCode };
+    globalThis.abwPoVerdict = { allocationKey, compare, compareAmounts, lookupBody, productCode };
 })();

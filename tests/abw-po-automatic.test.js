@@ -217,3 +217,18 @@ test('retries when Prisma finishes navigating while a check is in flight', async
         global.fetch = previousFetch;
     }
 });
+
+test('uses MX whole pounds without hiding a genuine plan shortfall', async () => {
+    const lookup = async () => ({ ok: true, json: async () => [{ ...row, amount: 14044 }] });
+    await expect(checkAutomaticPo({ ...booking, total: '14044.76', plan: '14044.76' }, 'context', lookup)).resolves.toBe('checked');
+    await expect(checkAutomaticPo({ ...booking, total: '14044.76', plan: '29044.76' }, 'context', lookup)).resolves.toBe('review');
+});
+
+test('accepts headroom for distinct campaigns on the same shared PO allocation', async () => {
+    const shared = [{ ...row, amount: 200000, estimateCode: '108' }, { ...row, amount: 200000, estimateCode: '118' }];
+    const check = rows => checkAutomaticPo({ ...booking, total: '11445', plan: '11445' }, 'context',
+        async () => ({ ok: true, json: async () => rows }));
+    await expect(check(shared)).resolves.toBe('checked');
+    await expect(check([shared[0], shared[0]])).resolves.toBe('review');
+    await expect(check(shared.map(entry => ({ ...entry, status: 'Pending' })))).resolves.toBe('review');
+});

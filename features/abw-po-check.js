@@ -132,14 +132,17 @@
             add(item, 'dd', value);
         }
         if (row.currencyCode === 'GBP' && hasAmount) {
-            const pence = Math.round(row.amount * 100);
-            const difference = pence - Math.round(Number(booking.total) * 100);
-            const room = pence - Math.round(Number(booking.plan) * 100);
+            const { difference, room, totalMatches, planCovered } = globalThis.abwPoVerdict.compareAmounts(row.amount, booking);
             if (difference === 0 && room === 0) {
                 checkStatus(amounts, 'MX amount matches the Wrike total and media plan budget.', true);
             } else {
-                checkStatus(amounts, difference === 0 ? 'MX amount matches Wrike total' : gbp(Math.abs(difference) / 100) + (difference < 0 ? ' below' : ' above') + ' Wrike total', difference === 0);
-                checkStatus(amounts, room < 0 ? 'Plan exceeds MX PO amount by ' + gbp(-room / 100) : room === 0 ? 'Plan equals MX PO amount' : 'PO amount is ' + gbp(room / 100) + ' above plan budget', room >= 0);
+                const sharedHeadroom = campaignCodes.size > 1 && difference > 0;
+                const totalSummary = difference === 0 ? 'MX amount matches Wrike total'
+                    : totalMatches ? 'MX amount matches Wrike total at whole-pound precision'
+                    : sharedHeadroom ? 'Shared PO original amount is ' + gbp(difference / 100) + ' above the Wrike total'
+                    : gbp(Math.abs(difference) / 100) + (difference < 0 ? ' below' : ' above') + ' Wrike total';
+                checkStatus(amounts, totalSummary, totalMatches || sharedHeadroom);
+                checkStatus(amounts, room < 0 && planCovered ? 'Plan matches the MX amount at whole-pound precision' : room < 0 ? 'Plan exceeds MX PO amount by ' + gbp(-room / 100) : room === 0 ? 'Plan equals MX PO amount' : 'PO amount is ' + gbp(room / 100) + ' above plan budget', planCovered);
             }
         }
         const balance = add(amounts, 'aside', '');
@@ -264,7 +267,7 @@
             if (String(matches[0].reference) !== f.po) {
                 add(result, 'p', 'Matched MX reference ' + alternateReference + ' for Wrike PO ' + f.po + ' using the leading-zero variant.');
             }
-            checkStatus(result, verdict.status === 'checked' ? 'PO Checked' : 'Review PO', verdict.status === 'checked');
+            checkStatus(result, verdict.status === 'checked' ? (verdict.shared ? 'Should Be Fine' : 'PO Checked') : 'Review PO', verdict.status === 'checked');
             if (verdict.anyProduct) {
                 checkStatus(result, product ? 'Any product can be used. Brief says to book against ' + product + '.' : 'Any product can be used. The brief has no product code.', true);
             } else if (!verdict.productEligible) {
@@ -272,7 +275,7 @@
             }
             const purchases = new Map();
             for (const r of matches) {
-                const identity=JSON.stringify([r.serial,r.startDate,r.endDate,r.amount,r.currencyCode,r.status,r.isMultiline,r.name,globalThis.abwPoVerdict.productCode(r)]);
+                const identity=globalThis.abwPoVerdict.allocationKey(r);
                 if (!purchases.has(identity)) purchases.set(identity, { row: r, campaignCodes: new Set() });
                 if (r.estimateCode != null && r.estimateCode !== '') purchases.get(identity).campaignCodes.add(r.estimateCode);
             }

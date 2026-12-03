@@ -45,7 +45,7 @@ test.each([
         expect(w.document.querySelector('main').classList.contains('abw-po-has-result')).toBe(true);
         expect(w.document.body.textContent).not.toContain('Lookup ran in');
         const campaign = campaignCode ? 'Campaign ' + campaignCode : 'No campaign booking returned for this allocation';
-        for (const text of ['✓ Exact date match','01/10/202631/12/2026','£3,369.00 below','exceeds MX PO amount by £0.70','Available balance unverified',campaign,'✓ Approved']) {
+        for (const text of ['✓ Exact date match','01/10/202631/12/2026','£3,369.00 below','Plan matches the MX amount at whole-pound precision','Available balance unverified',campaign,'✓ Approved']) {
             expect(w.document.body.textContent).toContain(text);
         }
     } finally {dom.window.close();}
