@@ -62,6 +62,7 @@ const EXPECTED_DEFAULTS = {
     orderGridScrollSyncEnabled: true,
     statsCollectorEnabled: true,
     diagnosticsModeEnabled: false,
+    abwFinanceSyncEnabled: false,
     timesheetReminderEnabled: true,
     reminderDay: 'Friday',
     reminderTime: '14:30',
