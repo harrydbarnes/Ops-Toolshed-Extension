@@ -11,6 +11,7 @@ const utilsScript = readScript(path.resolve(__dirname, '../utils.js'));
 const registryScript = readScript(path.resolve(__dirname, '../feature-settings-registry.js'));
 
 const FEATURE_TOGGLE_KEYS = {
+    abwFinanceSyncToggle: 'abwFinanceSyncEnabled',
     legacyPrismaRedirectToggle: 'legacyPrismaRedirectEnabled',
     logoToggle: 'logoReplaceEnabled',
     appLearnReplaceToggle: 'appLearnReplaceEnabled',

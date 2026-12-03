@@ -1641,6 +1641,21 @@ document.addEventListener('DOMContentLoaded', async function() {
         }
     });
 
+    // ABW Finance Sync (Beta)
+    const abwFinanceSyncToggle = document.getElementById('abwFinanceSyncToggle');
+    if (abwFinanceSyncToggle) {
+        syncedToggleInputs.set('abwFinanceSyncEnabled', abwFinanceSyncToggle);
+        abwFinanceSyncToggle.checked = settings.abwFinanceSyncEnabled === true;
+        syncedToggleValues.set('abwFinanceSyncEnabled', abwFinanceSyncToggle.checked);
+        abwFinanceSyncToggle.addEventListener('change', function() {
+            const enabled = this.checked;
+            saveSettingsValue({ abwFinanceSyncEnabled: enabled }, () => {
+                syncedToggleValues.set('abwFinanceSyncEnabled', enabled);
+                showToast(enabled ? 'ABW Finance Sync enabled.' : 'ABW Finance Sync disabled.');
+            });
+        });
+    }
+
     // Stats Collector with Confirmation 
     const statsCollectorToggle = document.getElementById('statsCollectorToggle'); 
     if (statsCollectorToggle) { 

@@ -1,0 +1,189 @@
+const { checkAutomaticPo, pollAutomaticPoChecks, retryPoWhenPrismaReady, startAutomaticPoPolling, stopAutomaticPoWatch } = require('../background/abw-po-automatic');
+
+const booking = {
+    client: 'CW7', product: '3', po: '61507', start: '01/10/2026', end: '31/12/2026',
+    total: '105 000', plan: '101 631,7',
+};
+const row = {
+    mediaCode: 'D', clientCode: 'CW7', productCode: '3', reference: '0000061507',
+    status: 'Approved', startDate: '2026-10-01', endDate: '2026-12-31', currencyCode: 'GBP', amount: 105000,
+};
+
+test('automatically checks a normalized booking and its padded PO', async () => {
+    const fetchRows = jest.fn().mockResolvedValue({ ok: true, json: async () => [row] });
+    await expect(checkAutomaticPo(booking, 'context', fetchRows)).resolves.toBe('checked');
+    expect(JSON.parse(fetchRows.mock.calls[0][1].body)).toEqual({
+        clientBusinessKey: 'UK|A1|D|CW7', mediaCode: 'D', productCode: '3', startDate: '2026-10-01', endDate: '2026-12-31',
+    });
+    fetchRows.mockResolvedValueOnce({ ok: true, json: async () => [{ ...row, amount: 101631 }] });
+    await expect(checkAutomaticPo(booking, 'context', fetchRows)).resolves.toBe('review');
+});
+
+test('returns sign-in or incomplete input states without opening a tab', async () => {
+    const fetchRows = jest.fn().mockResolvedValue({ ok: false, status: 403 });
+    await expect(checkAutomaticPo(booking, undefined, fetchRows)).resolves.toBe('signin');
+    await expect(checkAutomaticPo({ ...booking, plan: '' }, 'context', fetchRows)).resolves.toBe('unavailable');
+    expect(fetchRows).not.toHaveBeenCalled();
+    await expect(checkAutomaticPo(booking, 'context', fetchRows)).resolves.toBe('signin');
+});
+
+test('checks client-wide allocations with or without a briefed product', async () => {
+    const clientWide = { ...row, productCode: null };
+    const fetchRows = jest.fn().mockResolvedValue({ ok: true, json: async () => [clientWide] });
+    await expect(checkAutomaticPo({ ...booking, product: '' }, 'context', fetchRows)).resolves.toBe('checked');
+    expect(JSON.parse(fetchRows.mock.calls[0][1].body).productCode).toBe('');
+    fetchRows.mockResolvedValueOnce({ ok: true, json: async () => [] });
+    await expect(checkAutomaticPo(booking, 'context', fetchRows)).resolves.toBe('checked');
+    expect(JSON.parse(fetchRows.mock.calls.at(-1)[1].body).productCode).toBe('');
+});
+
+test('returns the job verdict through the native host without opening a tab', async () => {
+    const previousChrome = global.chrome;
+    const previousFetch = global.fetch;
+    const native = jest.fn()
+        .mockResolvedValueOnce({ jobs: [{ id: 'test-job', booking }] })
+        .mockResolvedValueOnce({ ok: true });
+    const create = jest.fn();
+    global.chrome = {
+        runtime: { sendNativeMessage: native },
+        tabs: {
+            query: jest.fn().mockResolvedValue([{ url: 'https://go.mediaocean.com/campaign-management/?_ctx=test-context' }]),
+            create,
+        },
+    };
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => [row] });
+    try {
+        await pollAutomaticPoChecks();
+        expect(native.mock.calls).toEqual([
+            ['net.insidemedia.abw.po_check', { action: 'poll', poProgress: true }],
+            ['net.insidemedia.abw.po_check', { action: 'complete', id: 'test-job', status: 'checked' }],
+        ]);
+        expect(create).not.toHaveBeenCalled();
+    } finally {
+        global.chrome = previousChrome;
+        global.fetch = previousFetch;
+    }
+});
+
+test('dispatches financeJobs through the native host', async () => {
+    const previousChrome = global.chrome;
+    const native = jest.fn()
+        .mockResolvedValueOnce({
+            jobs: [],
+            financeJobs: [{ id: 'fin-1', kind: 'prisma_orders_sync', payload: { includeAccepted: true } }],
+        })
+        .mockResolvedValueOnce({ ok: true });
+    global.chrome = {
+        runtime: { sendNativeMessage: native },
+        tabs: {
+            query: jest.fn().mockResolvedValue([
+                { id: 42, url: 'https://go.mediaocean.com/campaign-management/?_ctx=test-context#ptb-ctx=orderSummary&showOrders=true' },
+            ]),
+        },
+        scripting: {
+            executeScript: jest.fn().mockResolvedValue([
+                { result: { orders: [{ orderVer: 'O-D35356S-R1', status: 'ACCEPTED', orderTotal: 1200 }] } },
+            ]),
+        },
+    };
+    try {
+        await pollAutomaticPoChecks();
+        expect(native).toHaveBeenNthCalledWith(2, 'net.insidemedia.abw.po_check', {
+            action: 'complete_finance',
+            id: 'fin-1',
+            result: {
+                ok: true,
+                orders: [{ orderVer: 'O-D35356S-R1', status: 'ACCEPTED', orderTotal: 1200 }],
+                context: 'test-context',
+            },
+        });
+    } finally {
+        global.chrome = previousChrome;
+    }
+});
+
+test('tries the signed-in tab before prompting to sign in after a worker authentication response', async () => {
+    const fetchRows = jest.fn().mockResolvedValue({ ok: false, status: 401 });
+    const fromTab = jest.fn().mockResolvedValue([row]);
+    await expect(checkAutomaticPo(booking, 'context', fetchRows, fromTab)).resolves.toBe('checked');
+    expect(fromTab).toHaveBeenCalledTimes(1);
+});
+
+test('waits for Prisma context and retries the same job as soon as its tab becomes ready', async () => {
+    const originalChrome = global.chrome;
+    const originalFetch = global.fetch;
+    const job = { id: 'parked-booking', booking };
+    const native = jest.fn(async (_host, request) => request.action === 'poll'
+        ? { jobs: [job], poProgress: true } : { ok: true });
+    const tabs = jest.fn().mockResolvedValue([]);
+    global.chrome = { runtime: { sendNativeMessage: native }, tabs: { query: tabs } };
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => [row] });
+    try {
+        await pollAutomaticPoChecks();
+        expect(native.mock.calls.map(([, request]) => request.status)).toEqual([undefined, 'needs_prisma']);
+        expect(global.fetch).not.toHaveBeenCalled();
+        const tab = { url: 'https://go.mediaocean.com/campaign-management/?_ctx=new-session' };
+        tabs.mockResolvedValue([tab]);
+        retryPoWhenPrismaReady(tab);
+        await new Promise(resolve => setImmediate(resolve));
+        expect(native.mock.calls.map(([, request]) => request.status))
+            .toEqual([undefined, 'needs_prisma', undefined, 'checking', 'checked']);
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+    } finally {
+        global.chrome = originalChrome;
+        global.fetch = originalFetch;
+    }
+});
+
+test('a native wake polls immediately and the Chrome alarm remains available', async () => {
+    const originalChrome = global.chrome;
+    let receive;
+    const port = {
+        onMessage: { addListener: callback => { receive = callback; } },
+        onDisconnect: { addListener: jest.fn() },
+        postMessage: jest.fn(),
+        disconnect: jest.fn(),
+    };
+    const native = jest.fn().mockResolvedValue({ jobs: [] });
+    global.chrome = {
+        runtime: { connectNative: jest.fn().mockReturnValue(port), sendNativeMessage: native },
+        alarms: { get: jest.fn(), create: jest.fn() },
+    };
+    try {
+        await startAutomaticPoPolling();
+        expect(global.chrome.alarms.create).toHaveBeenCalledWith(expect.any(String), { periodInMinutes: 0.5 });
+        expect(port.postMessage).toHaveBeenCalledWith({ action: 'watch' });
+        receive({ watch: true, changed: true });
+        await new Promise(resolve => setImmediate(resolve));
+        expect(native).toHaveBeenCalledTimes(2);
+        expect(port.postMessage).toHaveBeenCalledTimes(2);
+    } finally {
+        stopAutomaticPoWatch();
+        global.chrome = originalChrome;
+    }
+});
+
+test('retries a denied context after the same Prisma tab finishes signing in', async () => {
+    const originalChrome = global.chrome;
+    const originalFetch = global.fetch;
+    const job = { id: 'denied-booking', booking };
+    const tab = { url: 'https://go.mediaocean.com/campaign-management/?_ctx=same-session' };
+    const native = jest.fn(async (_host, request) => request.action === 'poll'
+        ? { jobs: [job], poProgress: true } : { ok: true });
+    global.chrome = { runtime: { sendNativeMessage: native }, tabs: { query: async () => [tab] } };
+    global.fetch = jest.fn()
+        .mockResolvedValueOnce({ ok: false, status: 401 })
+        .mockResolvedValueOnce({ ok: true, json: async () => [row] });
+    try {
+        await pollAutomaticPoChecks();
+        await pollAutomaticPoChecks();
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+        retryPoWhenPrismaReady(tab, true);
+        await new Promise(resolve => setImmediate(resolve));
+        expect(native.mock.calls.map(([, request]) => request.status).filter(Boolean))
+            .toEqual(['checking', 'signin', 'checking', 'checked']);
+    } finally {
+        global.chrome = originalChrome;
+        global.fetch = originalFetch;
+    }
+});

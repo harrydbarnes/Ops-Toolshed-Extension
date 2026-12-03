@@ -60,6 +60,7 @@
         orderGridScrollSyncEnabled: true,
         statsCollectorEnabled: true,
         diagnosticsModeEnabled: false,
+        abwFinanceSyncEnabled: false,
         timesheetReminderEnabled: true
     });
 
