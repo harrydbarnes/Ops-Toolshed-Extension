@@ -71,6 +71,7 @@ async function applyReceipt(result,key,mode,month,queueWrite){
             if(tracker.rows.filter(other=>other.dNumber===row.dNumber&&other.campaignId===row.campaignId&&other.month===row.month).length!==1)continue;
             const matches=result.results.filter(item=>item.dNumber===row.dNumber&&item.campaignId===row.campaignId&&item.month===row.month);
             if(matches.length===1&&matches[0].confirmed===true&&['Yes','No'].includes(matches[0].after)&&['updated','already_yes','unchanged'].includes(matches[0].state)){
+                if(matches[0].state==='updated'&&matches[0].opsAfter&&row.ops!==matches[0].opsAfter){row.ops=matches[0].opsAfter;changed=true;}
                 if(row.reccied!==matches[0].after){row.reccied=matches[0].after;changed=true;}
                 if(typeof matches[0].commentsAfter==='string'&&row.comments!==matches[0].commentsAfter){row.comments=matches[0].commentsAfter;changed=true;}
             }
@@ -79,7 +80,7 @@ async function applyReceipt(result,key,mode,month,queueWrite){
     });
     return tracker;
 }
-export async function dispatchTrackerWrite(request,{queueWrite,assertActive,automatic=false,beforeCommit}){
+export async function dispatchTrackerWrite(request,{queueWrite,assertActive,automatic=false,beforeCommit,cover}){
     if(['trackerWriteConnection','activatePerUserWriter'].includes(request.operation)){
         if(!writerMode.perUser||automatic)throw Error('Google account setup is unavailable.');
         const mode=request.mode==='early'?'early':'main';
@@ -115,7 +116,8 @@ export async function dispatchTrackerWrite(request,{queueWrite,assertActive,auto
             return {dNumber:row.dNumber,campaignId:row.campaignId,after:changes[0].reccied,commentsAfter:changes[0].comments,before:row.reccied,commentsBefore:row.comments||''};
         });
         const clearComments=!editing&&request.clearComments===true;
-        const payload={mode,month,rows,cause:automatic?'verified':'manual',...(clearComments?{clearComments:true}:{})};
+        const assignToMe=!editing&&request.assignToMe===true&&(!automatic||cover?.assign===true);
+        const payload={mode,month,rows,...(assignToMe?{assignToMe:true}:{}),cause:automatic?'verified':'manual',...(clearComments?{clearComments:true}:{})};
         let result;
         try{result=await api(editing?'previewEdit':'preview',payload);}catch(error){if(editing&&error.message==='INVALID_REQUEST')throw Error('The tracker service needs the notes update. No save was started.');throw error;}
         // Google can redirect the first authenticated POST to the service's GET
@@ -126,6 +128,7 @@ export async function dispatchTrackerWrite(request,{queueWrite,assertActive,auto
         if(typeof result.requestId!=='string'||!/^[a-zA-Z0-9-]{20,80}$/.test(result.requestId)||typeof result.token!=='string'||!Array.isArray(result.results))throw Error('Google returned an incomplete tracker preview. No save was started. Close and try the preview again.');
         if(result.mode!==mode||result.month!==month||result.results.length!==rows.length||result.results.some(item=>item.month!==month)||rows.some(row=>rows.filter(other=>row.dNumber===other.dNumber&&row.campaignId===other.campaignId).length!==1||result.results.filter(item=>row.dNumber===item.dNumber&&row.campaignId===item.campaignId).length!==1))throw Error('Tracker preview does not match the selected placements.');
         if(editing&&(result.kind!=='edit'||result.results.some(item=>!rows.some(row=>row.dNumber===item.dNumber&&row.campaignId===item.campaignId&&row.after===item.after&&row.commentsAfter===item.commentsAfter))))throw Error('The tracker service needs the notes update. No save was started.');
+        if(assignToMe&&(result.assignToMe!==true||result.results.some(item=>item.state==='eligible'&&(!item.opsAfter||typeof item.opsBefore!=='string'))))throw Error('The Google tracker service needs the assignment update. No changes saved. Turn off reassignment to mark Yes only.');
         if(clearComments&&(result.clearComments!==true||result.kind!=='edit'||result.results.some(item=>item.state==='eligible'&&(item.after!=='Yes'||item.commentsAfter!==''))))throw Error('The tracker service needs the comment-removal update. No save was started.');
         const current=(await chrome.storage.local.get(key))[key];
         if(current?.revision!==request.revision)throw Error('The report changed while loading the preview. Preview again.');

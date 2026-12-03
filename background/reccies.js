@@ -1,6 +1,6 @@
 import '../reccie-core.js';
 import { testReccieGoogleConnection } from './reccie-connection-probe.js';
-import {autoMarkVerified,assigned,RECCIE_ALARM,clearAutoReceipt} from './reccie-automation.js';
+import {autoMarkVerified,assigned,assignmentPrefs,verifiedCoverAccount,RECCIE_ALARM,clearAutoReceipt} from './reccie-automation.js';
 import { dispatchTrackerWrite } from './reccie-writes.js';
 import { buildReccieQuery } from './reccie-query.js';
 import { isFeatureModeActive } from './feature-mode.js';
@@ -206,7 +206,7 @@ async function runGroups(groups, method, options, started = performance.now()) {
         await Promise.all(Array.from({length: method.concurrency}, () => worker()));
         return timing;
 }
-async function checkRows(request) {
+async function checkRows(request,cover=null) {
     if (checking) throw new Error('A Reccies check is already running.');
     checking = true;
     const started = performance.now();
@@ -270,7 +270,7 @@ async function checkRows(request) {
             return current;
         });
         if(request.readOnly===true)return updated;
-        const marked = await autoMarkVerified(updated,{...request,rowIds:Object.keys(results).map(Number)},{queueWrite,assertActive});
+        const marked = await autoMarkVerified(updated,{...request,rowIds:Object.keys(results).map(Number)},{queueWrite,assertActive,cover});
         return placementIds ? {...marked, financialSearch: {searched: searchedPlacements, found: [...foundPlacements]}} : marked;
     } finally { checking = false; }
 }
@@ -374,9 +374,14 @@ export async function scheduleFinancialVerification(request,sender,sendResponse)
             if(!core.validMonth(change.month)||!Array.isArray(change.placementIds)||!change.placementIds.length||change.placementIds.length>1000||change.placementIds.some(id=>!/^P[A-Z0-9]{3,20}$/.test(id)))throw Error('Invalid reconciliation change selection.');
             return {month:change.month,placementIds:[...new Set(change.placementIds)]};
         });
+        const email=settings.autoMark&&settings.autoCover?await verifiedCoverAccount():null;
+        const cover=email?{email,assign:settings.assignCover===true}:null;
         const due=Date.now()+20000;
         await queueWrite(async()=>{const jobs=(await chrome.storage.local.get('reccieFinancialJobs')).reccieFinancialJobs||{};
-            for(const update of updates){const id=campaignId+':'+update.month;if(Object.keys(jobs).length>=50&&!jobs[id])throw Error('Too many pending financial checks.');const placementIds=[...new Set([...(jobs[id]?.placementIds||[]),...update.placementIds])];if(placementIds.length>1000)throw Error('Too many pending placement changes for this campaign/month.');jobs[id]={campaignId,month:update.month,placementIds,due};}
+            for(const update of updates){const id=campaignId+':'+update.month;if(Object.keys(jobs).length>=50&&!jobs[id])throw Error('Too many pending financial checks.');const placementIds=[...new Set([...(jobs[id]?.placementIds||[]),...update.placementIds])];if(placementIds.length>1000)throw Error('Too many pending placement changes for this campaign/month.');// Merged events must share the same opt-in and account.
+                const prior=jobs[id];
+                const sameCover=!prior||(prior.cover?.email===cover?.email&&prior.cover?.assign===cover?.assign);
+                jobs[id]={campaignId,month:update.month,placementIds,due,...(cover&&sameCover?{cover}:{})};}
             await chrome.storage.local.set({reccieFinancialJobs:jobs});
         });
         for(const update of updates)await chrome.alarms.create(RECCIE_ALARM+campaignId+':'+update.month,{when:due});
@@ -409,13 +414,15 @@ export async function runReccieAlarm(alarm){
                     const trackerKey=core.trackerKey(saved.mode,saved.month),prefKey=saved.mode==='main'?'recciePreferences':`${trackerKey}:preferences`;
                     const data=await chrome.storage.local.get([trackerKey,prefKey,'reccieAutomation']),tracker=data[trackerKey];
                     if(data.reccieAutomation?.autoMark&&(!saved.financial||data.reccieAutomation.afterFinancial)&&tracker?.source?.type==='google'&&tracker.month===saved.month){
+                        const prefs=await assignmentPrefs(data[prefKey],tracker);
+                        const cover=saved.financial&&saved.cover&&data.reccieAutomation.autoCover&&saved.cover.email===await verifiedCoverAccount()?saved.cover:null;
                         const remaining=(saved.remaining||[]).flatMap(identity=>{
                             const matches=tracker.rows.filter(row=>row.dNumber===identity.dNumber&&row.campaignId===identity.campaignId&&row.month===identity.month);
-                            return matches.length===1&&assigned(matches[0],data[prefKey])&&matches[0].reccied.trim().toLowerCase()!=='yes'?[matches[0].sourceRow]:[];
+                            return matches.length===1&&(cover||assigned(matches[0],prefs))&&matches[0].reccied.trim().toLowerCase()!=='yes'?[matches[0].sourceRow]:[];
                         });
                         let revision=tracker.revision;
                         for(let offset=0;offset<remaining.length;offset+=500){
-                            const updated=await checkRows({mode:saved.mode,month:saved.month,revision,rowIds:remaining.slice(offset,offset+500),financial:saved.financial});
+                            const updated=await checkRows({mode:saved.mode,month:saved.month,revision,rowIds:remaining.slice(offset,offset+500),financial:saved.financial},cover);
                             revision=updated.revision;
                             if(updated.lastAutoUpdate?.pending)break;
                         }
@@ -441,18 +448,20 @@ export async function runReccieAlarm(alarm){
     const foundPlacements=new Set();
     try{
         await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),campaignId:job.campaignId,state:'checking',message:`Verifying changed placements · attempt ${(job.attempts||0)+1} of 3.`}});
+        const cover=job.cover&&stored.reccieAutomation.autoCover&&stored.reccieAutomation.autoMark&&job.cover.email===await verifiedCoverAccount()?job.cover:null;
         for(const mode of ['main','early']){
             const key=core.trackerKey(mode,mode==='early'?job.month:undefined),prefKey=mode==='main'?'recciePreferences':`${key}:preferences`;
             const data=await chrome.storage.local.get([key,prefKey]),tracker=data[key];
             if(!tracker||tracker.source?.type!=='google')continue;
-            const rows=tracker.rows.filter(row=>row.campaignId===job.campaignId&&(!job.month||row.month===job.month)&&assigned(row,data[prefKey]));
+            const prefs=await assignmentPrefs(data[prefKey],tracker);
+            const rows=tracker.rows.filter(row=>row.campaignId===job.campaignId&&(!job.month||row.month===job.month)&&(cover||assigned(row,prefs)));
             let expectedRevision=tracker.revision;
             for(let offset=0;offset<rows.length;offset+=500){
                 if(!(await chrome.storage.local.get('reccieAutomation')).reccieAutomation?.afterFinancial)break;
                 const current=(await chrome.storage.local.get(key))[key];
                 if(current?.revision!==expectedRevision)throw Error('Report changed before the scheduled check.');
                 const started=Date.now();
-                const updated=await checkRows({placementIds:job.placementIds,financial:true,mode,month:tracker.month,revision:current.revision,rowIds:rows.slice(offset,offset+500).map(row=>row.sourceRow)});
+                const updated=await checkRows({placementIds:job.placementIds,financial:true,mode,month:tracker.month,revision:current.revision,rowIds:rows.slice(offset,offset+500).map(row=>row.sourceRow)},cover);
                 if(updated.financialSearch?.searched) searched=true;
                 for(const placement of updated.financialSearch?.found||[]) foundPlacements.add(placement);
                 expectedRevision=updated.revision;
@@ -460,6 +469,7 @@ export async function runReccieAlarm(alarm){
                 checked+=freshRows.length;
                 attention+=freshRows.filter(row=>['error','review'].includes(updated.checks?.[row.sourceRow]?.state)).length;
                 pending+=updated.lastAutoUpdate?.pending||0;
+                if(updated.lastAutoUpdate?.error)throw Error(updated.lastAutoUpdate.error);
                 retry ||= freshRows.some(row=>retryableReccieCheck(updated.checks?.[row.sourceRow]));
             }
         }

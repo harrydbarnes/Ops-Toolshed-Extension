@@ -20,6 +20,11 @@ describe('manual Reccies worker writes',()=>{
     afterEach(()=>{delete global.fetch;});
     const preview=()=>manual({operation:'previewTrackerWrite',mode:'main',month:'2026-09',revision:'original',rowIds:[2]},context);
     const commit=()=>manual({operation:'commitTrackerWrite',mode:'main',month:'2026-09',revision:'original',requestId},context);
+    test('does not save a partial cover update through an older writer',async()=>{
+        await expect(manual({operation:'previewTrackerWrite',mode:'main',month:'2026-09',revision:'original',rowIds:[2],assignToMe:true},context)).rejects.toThrow('assignment update');
+        expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({assignToMe:true,cause:'manual'});
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
     test('per-user connection binds the real account and sends no owner fallback request',async()=>{
         chrome.storage.session.__resetStore();
         fetchMock.mockResolvedValue(response({email:'jett@example.com',effectiveEmail:'jett@example.com',perUser:true,ready:true,enforced:false}));

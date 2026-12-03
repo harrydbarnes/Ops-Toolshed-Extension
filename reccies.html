@@ -93,6 +93,12 @@
                 <label for="verify-after-financial"><input id="verify-after-financial" type="checkbox"> Check reconciliations after Prisma updates</label>
                 <p class="hint">Checks 20 seconds after confirming in Actualise. If needed, retries 60 seconds later and once more after 3 minutes. Keep Chrome open and Prisma signed in.</p>
             </div>
+            <div class="automation-card automation-card-sub">
+                <label for="auto-cover"><input id="auto-cover" type="checkbox"> Mark Yes when I cover someone else’s recs</label>
+                <p class="hint">Requires Automatic Updates and checks after Prisma updates. Only applies to placements you change and confirm in Actualise, including when viewing All. Verify alone won’t claim another person’s work.</p>
+                <label for="auto-cover-assign"><input id="auto-cover-assign" type="checkbox"> Also change Ops Assigned to me</label>
+                <p class="hint">Only applies when cover is enabled. If your name cannot be verified, review the row manually.</p>
+            </div>
             <p id="automation-status" class="hint automation-status" role="status"></p>
         </div>
         <div id="writer-settings-slot"></div>
@@ -107,7 +113,7 @@
             <label>Assignment<select id="assignment"><option value="ops">Ops assigned</option><option value="buyer">Buyer</option><option value="group">Group</option></select></label>
             <label>Your name<select id="person"><option value="">Choose your name</option></select></label>
         </div>
-        <p id="all-names-hint" class="hint" hidden>Showing everyone's recs. Select a name to enable automatic updates.</p>
+        <p id="all-names-hint" class="hint" hidden>Showing everyone’s recs. Automatic updates only apply to rows matched to your verified Google account.</p>
         <label for="search">Search your rows</label><input id="search" type="search" placeholder="D number, campaign, client or supplier">
         <div class="view-controls">
             <div class="filter-column"><span class="control-label" id="show-by-label">Show by</span>
@@ -164,7 +170,7 @@
         <label for="debug-workers">Workers: <output id="debug-worker-count" for="debug-workers">8</output></label>
         <input id="debug-workers" type="range" min="1" max="20" step="1" value="8">
         <button id="debug-run" type="button" aria-describedby="debug-scope" disabled>Run</button>
-        <details id="timing-details" hidden><summary>Verification timings</summary><p class="hint">Local diagnostics for the latest run. Request durations overlap when campaigns run concurrently. No timing data is sent elsewhere.</p><button id="download-timings" type="button" disabled>Download timings (.md)</button><pre id="timing-report"></pre></details>
+        <details id="timing-details" hidden><summary>Verification timings</summary><p class="hint">Local diagnostics for the latest run. Request durations overlap when campaigns run concurrently. No timing data is sent elsewhere.</p><button id="download-timings" type="button" disabled>Download timings (.md)</button> <button id="copy-timings" type="button" disabled>Copy text</button><div id="copy-timings-status" role="status" class="hint"></div><pre id="timing-report"></pre></details>
     </details>
 </main>
 <div id="multi-select-bar" class="multi-select-bar" hidden>

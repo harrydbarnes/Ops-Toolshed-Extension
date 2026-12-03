@@ -2,8 +2,8 @@
     'use strict';
     const core = window.reccieCore, $ = id => document.getElementById(id);
     const SHEET_AUTO_SYNC_STALE_MS = 5 * 60 * 1000;
-    let tracker = null, busy = false, limit = 40, latestTiming = null, mode = 'main', mainMonth = '';
-    let postVerifyBannerVisible = false, multiSelectMode = false;
+    let tracker = null, busy = false, verifying = false, cancelRequested = false, limit = 40, latestTiming = null, mode = 'main', mainMonth = '';
+    let pendingTrackerSave = false, postVerifyBannerVisible = false, multiSelectMode = false;
     const selectedSourceRows = new Set();
     const exitMultiSelect = () => { multiSelectMode = false; selectedSourceRows.clear(); };
     const readyToMarkRows = () => shownRows().filter(row => !row.issue && row.reccied.trim().toLowerCase() !== 'yes' && tracker?.checks?.[row.sourceRow]?.state === 'ready');
@@ -230,16 +230,32 @@
         latestTiming = report || null;
         $('timing-details').hidden = !report;
         $('download-timings').disabled = !report;
+        $('copy-timings').disabled = !report;
+        $('copy-timings-status').textContent = '';
         $('timing-report').textContent = report ? JSON.stringify(report, null, 2) : '';
     }
-    $('download-timings').addEventListener('click', () => {
-        if (!latestTiming) return;
-        try {
-            const markdown = '# Reccie verification timings\n\n' +
+    function timingMarkdown() {
+        return '# Reccie verification timings\n\n' +
                 `Method: ${latestTiming.method?.label || `${latestTiming.concurrency} concurrent campaign checks (legacy report)`}${latestTiming.methodConfirmed === false ? ' — NOT CONFIRMED by background worker' : ''}\n\n` +
                 'Local diagnostics. Prisma verification is read-only; trackerUpdates records any enabled automatic saves. Request durations overlap when campaigns run concurrently.\n\n' +
                 '```json\n' + JSON.stringify(latestTiming, null, 2) + '\n```\n';
-            const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }));
+    }
+    $('copy-timings').addEventListener('click', async () => {
+        const report = latestTiming;
+        if (!report) return;
+        const status = $('copy-timings-status');
+        status.textContent = '';
+        try {
+            await navigator.clipboard.writeText(timingMarkdown());
+            if (report === latestTiming) status.textContent = 'Timings copied.';
+        } catch (_) {
+            if (report === latestTiming) status.textContent = 'Could not copy timings. Select and copy the report below.';
+        }
+    });
+    $('download-timings').addEventListener('click', () => {
+        if (!latestTiming) return;
+        try {
+            const url = URL.createObjectURL(new Blob([timingMarkdown()], { type: 'text/markdown;charset=utf-8' }));
             const link = document.createElement('a');
             link.href = url;
             const methodId = String(latestTiming.method?.id || `workers-${latestTiming.concurrency}`).replace(/[^a-z0-9-]/g, '');
@@ -258,11 +274,12 @@
         $('forget-report').disabled = value || !tracker;
         $('report-month').disabled = value || mode !== 'main';
         $('tracker-status').disabled = value || observed();
-        $('check-rows').disabled = value || !shownRows().length || tracker?.month !== $('report-month').value;
+        const canVerify = !value && Boolean(shownRows().length) && tracker?.month === $('report-month').value;
+        $('check-rows').disabled = verifying ? cancelRequested : !canVerify;
         statusInputs().forEach(input => { input.disabled = value; });
         $('clear-filters').disabled = value;
         $('debug-workers').disabled = value;
-        $('debug-run').disabled = $('check-rows').disabled;
+        $('debug-run').disabled = !canVerify;
         document.querySelectorAll('.tracker-mark-yes,.tracker-note').forEach(button=>{button.disabled=value;});
         segmentBindings.forEach(sync=>sync());
         window.reccieUi?.updateFilters();
@@ -401,11 +418,18 @@
         const eligibleSet = new Set(shown.filter(r => !r.issue && r.reccied.trim().toLowerCase() !== 'yes').map(r => r.sourceRow));
         for (const id of [...selectedSourceRows]) { if (!eligibleSet.has(id)) selectedSourceRows.delete(id); }
         const ready = canWrite ? readyToMarkRows() : [];
-        const showBanner = canWrite && postVerifyBannerVisible && ready.length > 0 && !$('auto-mark-tracker')?.checked;
+        const showBanner = canWrite && postVerifyBannerVisible && ready.length > 0;
         if ($('post-verify-banner')) {
             $('post-verify-banner').hidden = !showBanner;
             $('post-verify-banner').classList.toggle('is-open', showBanner);
             if (showBanner) {
+                const automatic = $('auto-mark-tracker').checked;
+                $('post-verify-mark').hidden = pendingTrackerSave;
+                $('post-verify-banner').querySelector('.post-verify-sub').textContent = pendingTrackerSave
+                    ? 'Tracker save pending. Refresh the tracker before trying again.'
+                    : automatic
+                        ? 'Still marked No. Check the assignment, duplicate rows or any save error before confirming manually.'
+                        : 'Only includes rows marked No in the tracker and verified Reconciled in Prisma.';
                 $('post-verify-title').textContent = `${ready.length} verified ready in Prisma`;
                 $('post-verify-mark').textContent = ready.length > 100 ? 'Mark first 100 as Yes' : `Mark ${ready.length} as Yes`;
             }
@@ -696,12 +720,21 @@
         finally { setBusy(false); }
     });
     async function verifyRows(methodId, explicitRows) {
-        if (busy || $('check-rows').disabled) return;
+        if (busy || verifying || $('check-rows').disabled) return;
+        verifying = true;
+        cancelRequested = false;
         setBusy(true);
         hideVerificationTooltip();
         hideStatusTooltip();
         const clickStarted = performance.now();
         const sheetSync = { attempted: false, skippedReason: null, ok: null, durationMs: 0, error: null };
+        function resetVerifyButton() {
+            verifying = false;
+            cancelRequested = false;
+            $('check-rows').classList.remove('is-verifying', 'is-cancelling');
+            $('check-rows').textContent = 'Verify Reccie Status';
+            $('check-rows').setAttribute('aria-busy', 'false');
+        }
         try {
             const key = core.trackerKey(mode, $('report-month').value);
             const saved = (await chrome.storage.local.get(key))[key];
@@ -718,7 +751,7 @@
                     const syncStarted = performance.now();
                     $('check-rows').setAttribute('aria-busy', 'true');
                     $('check-rows').classList.add('is-verifying');
-                    $('check-rows').innerHTML = '<span class="button-spinner" aria-hidden="true"></span><span>Syncing sheet…</span>';
+                    $('check-rows').innerHTML = '<span class="button-spinner" aria-hidden="true"></span><span>Syncing sheet… · Click to stop</span>';
                     try {
                         await send('refresh', { url: tracker.source.url, month: $('report-month').value, preserveChecks: true });
                         sheetSync.ok = true;
@@ -729,7 +762,13 @@
                         sheetSync.ok = false;
                         sheetSync.durationMs = Math.round(performance.now() - syncStarted);
                         sheetSync.error = refreshError.message;
-                        message(`Google Sheet sync failed: ${refreshError.message}. Checking cached rows…`, true);
+                        if (!cancelRequested) message(`Google Sheet sync failed: ${refreshError.message}. Checking cached rows…`, true);
+                    }
+                    if (cancelRequested) {
+                        resetVerifyButton();
+                        setBusy(false);
+                        message('Verification stopped.');
+                        return;
                     }
                 } else {
                     sheetSync.skippedReason = 'fresh';
@@ -738,19 +777,15 @@
                 sheetSync.skippedReason = tracker?.source?.type || 'none';
             }
         } catch(error) {
+            resetVerifyButton();
             setBusy(false);
-            $('check-rows').classList.remove('is-verifying');
-            $('check-rows').textContent = 'Verify Reccie Status';
-            $('check-rows').setAttribute('aria-busy', 'false');
             message(error.message, true);
             return;
         }
         const selected = Array.isArray(explicitRows) && explicitRows.length ? explicitRows : shownRows();
         if(!selected.length){
+            resetVerifyButton();
             setBusy(false);
-            $('check-rows').classList.remove('is-verifying');
-            $('check-rows').textContent = 'Verify Reccie Status';
-            $('check-rows').setAttribute('aria-busy', 'false');
             message('The saved report is up to date. No rows currently match these filters. Clear filters to see your assignments.');
             return;
         }
@@ -784,9 +819,10 @@
         $('check-rows').classList.add('is-verifying');
         try {
             for (let i = 0; i < batches.length; i++) {
+                if (cancelRequested) break;
                 const batchLabel = batches.length > 1
-                    ? `Verifying batch ${i + 1} of ${batches.length} (${batches[i].length} rows)…`
-                    : `Verifying ${batches[i].length} ${batches[i].length === 1 ? 'row' : 'rows'}…`;
+                    ? `Verifying batch ${i + 1} of ${batches.length} (${batches[i].length} rows)… · Click to stop`
+                    : `Verifying ${batches[i].length} ${batches[i].length === 1 ? 'row' : 'rows'}… · Click to stop`;
                 $('check-rows').innerHTML = `<span class="button-spinner" aria-hidden="true"></span><span>${batchLabel}</span>`;
                 message(`Verifying filtered rows · ${batches[i].length} ${batches[i].length === 1 ? 'row' : 'rows'} · ${method.concurrency} campaigns at once${batches.length > 1 ? ` · batch ${i + 1} of ${batches.length}` : ''}`, false, true);
                 await send('check', { revision:tracker.revision, rowIds: batches[i], method: method.id }); render();
@@ -800,25 +836,35 @@
                 }
                 timing.methodConfirmed = tracker.lastCheckTiming?.method?.id === method.id && tracker.lastCheckTiming?.concurrency === method.concurrency;
                 if (!timing.methodConfirmed) throw new Error('The background did not confirm this method. Reload Ops Toolshed and reopen Reccies before comparing timings.');
+                if (cancelRequested) break;
             }
-            timing.outcome = 'completed';
-            postVerifyBannerVisible = true;
-            renderContent();
-            const automaticSaved=timing.trackerUpdates.reduce((sum,item)=>sum+item.saved,0);
-            const automaticPending=timing.trackerUpdates.some(item=>item.pending);
-            const automaticError=timing.trackerUpdates.find(item=>item.error)?.error;
-            const failed = timing.batches.flatMap(item => item.campaignsDetail).filter(item => item.outcome === 'error').length;
-            timing.failedCampaigns = failed;
-            const duration = `${((performance.now() - started) / 1000).toFixed(1)}s`;
-            const checkedSummary = `${selectedCount} checked`;
-            const updatesSummary = timing.trackerUpdates.length && automaticSaved ? ` · ${automaticSaved} marked Yes` : '';
-            const failSummary = failed ? ` · ${failed} failed` : '';
-            message(`Check finished in ${duration} · ${checkedSummary}${updatesSummary}${failSummary}.`);
+            if (cancelRequested) {
+                timing.outcome = 'cancelled';
+                const checkedRows = batches.slice(0, timing.completedBatches).reduce((sum, item) => sum + item.length, 0);
+                message(timing.completedBatches
+                    ? `Verification stopped after ${timing.completedBatches} of ${batches.length} batches (${checkedRows} ${checkedRows === 1 ? 'row' : 'rows'} checked).`
+                    : 'Verification stopped.');
+            } else {
+                timing.outcome = 'completed';
+                const automaticSaved=timing.trackerUpdates.reduce((sum,item)=>sum+item.saved,0);
+                const automaticPending=timing.trackerUpdates.some(item=>item.pending);
+                const automaticError=timing.trackerUpdates.find(item=>item.error)?.error;
+                pendingTrackerSave = automaticPending;
+                postVerifyBannerVisible = true;
+                renderContent();
+                const failed = timing.batches.flatMap(item => item.campaignsDetail).filter(item => item.outcome === 'error').length;
+                timing.failedCampaigns = failed;
+                const duration = `${((performance.now() - started) / 1000).toFixed(1)}s`;
+                const checkedSummary = `${selectedCount} checked`;
+                const updatesSummary = timing.trackerUpdates.length && automaticSaved ? ` · ${automaticSaved} marked Yes` : '';
+                const failSummary = failed ? ` · ${failed} failed` : '';
+                const saveError = automaticError ? ` Automatic update failed: ${automaticError}` : '';
+                const pending = automaticPending ? ' Tracker save pending. Refresh before retrying.' : '';
+                message(`Check finished in ${duration} · ${checkedSummary}${updatesSummary}${failSummary}.${saveError}${pending}`, Boolean(automaticError));
+            }
         } catch (error) { timing.outcome = 'interrupted'; message(error.message, true); }
         finally {
-            $('check-rows').classList.remove('is-verifying');
-            $('check-rows').textContent = 'Verify Reccie Status';
-            $('check-rows').setAttribute('aria-busy', 'false');
+            resetVerifyButton();
             $('rows').setAttribute('aria-busy', 'false');
             timing.totalMs = Math.round(performance.now() - started);
             timing.totalWithSheetSyncMs = Math.round(performance.now() - clickStarted);
@@ -943,7 +989,18 @@
         catch(error) {message(error.message,true);}
         finally {setBusy(false);}
     });
-    $('check-rows').addEventListener('click', () => verifyRows());
+    $('check-rows').addEventListener('click', () => {
+        if (verifying) {
+            if (cancelRequested) return;
+            cancelRequested = true;
+            $('check-rows').classList.add('is-cancelling');
+            $('check-rows').disabled = true;
+            $('check-rows').innerHTML = '<span class="button-spinner" aria-hidden="true"></span><span>Stopping…</span>';
+            message('Stopping verification after current step…', false, true);
+            return;
+        }
+        verifyRows();
+    });
     $('retry-failed-rows')?.addEventListener('click', () => {
         const failed = shownRows().filter(r => !r.issue && tracker?.checks?.[r.sourceRow]?.state === 'error');
         if (failed.length) void verifyRows(undefined, failed);
@@ -1010,7 +1067,7 @@
             }, 300);
         }, 3000);
     }
-    for(const [id,key] of [['auto-mark-tracker','autoMark'],['verify-after-financial','afterFinancial'],['auto-clear-comments','clearCommentsOnMarkYes']]){
+    for(const [id,key] of [['auto-mark-tracker','autoMark'],['verify-after-financial','afterFinancial'],['auto-clear-comments','clearCommentsOnMarkYes'],['auto-cover','autoCover'],['auto-cover-assign','assignCover']]){
         $(id).addEventListener('change',async()=>{
             const enabled=$(id).checked;$(id).disabled=true;
             updateModeBadge();
@@ -1108,18 +1165,18 @@
     chrome.storage.onChanged?.addListener?.((changes,area)=>{
         if(area!=='local')return;
         if(changes.reccieAutomationLastRun){automationResultVersion++;showAutomationResult(changes.reccieAutomationLastRun.newValue);}
-        if(changes.reccieAutomation){const value=changes.reccieAutomation.newValue||{};for(const [id,key]of [['auto-mark-tracker','autoMark'],['verify-after-financial','afterFinancial'],['auto-clear-comments','clearCommentsOnMarkYes']])$(id).checked=value[key]===true;updateModeBadge();}
+        if(changes.reccieAutomation){const value=changes.reccieAutomation.newValue||{};for(const [id,key]of [['auto-mark-tracker','autoMark'],['verify-after-financial','afterFinancial'],['auto-clear-comments','clearCommentsOnMarkYes'],['auto-cover','autoCover'],['auto-cover-assign','assignCover']])$(id).checked=value[key]===true;updateModeBadge();}
         const key=core.trackerKey(mode,$('report-month').value);
         if(changes[key]?.newValue?.month===$('report-month').value&&!busy){tracker=changes[key].newValue;people();render();}
     });
-    chrome.storage.local.get('reccieAutomation').then(data=>{ $('auto-mark-tracker').checked=data.reccieAutomation?.autoMark===true;$('verify-after-financial').checked=data.reccieAutomation?.afterFinancial===true;$('auto-clear-comments').checked=data.reccieAutomation?.clearCommentsOnMarkYes===true;updateModeBadge(); }).catch(()=>{});
+    chrome.storage.local.get('reccieAutomation').then(data=>{ $('auto-mark-tracker').checked=data.reccieAutomation?.autoMark===true;$('verify-after-financial').checked=data.reccieAutomation?.afterFinancial===true;$('auto-cover').checked=data.reccieAutomation?.autoCover===true;$('auto-cover-assign').checked=data.reccieAutomation?.assignCover===true;$('auto-clear-comments').checked=data.reccieAutomation?.clearCommentsOnMarkYes===true;updateModeBadge(); }).catch(()=>{});
     $('debug-workers').addEventListener('input', () => { $('debug-worker-count').value = $('debug-workers').value; });
     $('debug-run').addEventListener('click', () => verifyRows(`workers-${$('debug-workers').value}`));
     document.addEventListener('reccies-ui-change', () => render());
     (async () => {
         try {
             const stored = await chrome.storage.local.get(['reccieTracker','recciePreferences','reccieLastRunTiming','reccieProgressBarsEnabled','reccieMonthConfirmed','reccieViewMode','reccieAutomation']);
-            if(stored.reccieAutomation){$('auto-mark-tracker').checked=stored.reccieAutomation.autoMark===true;$('verify-after-financial').checked=stored.reccieAutomation.afterFinancial===true;$('auto-clear-comments').checked=stored.reccieAutomation.clearCommentsOnMarkYes===true;}
+            if(stored.reccieAutomation){$('auto-mark-tracker').checked=stored.reccieAutomation.autoMark===true;$('verify-after-financial').checked=stored.reccieAutomation.afterFinancial===true;$('auto-cover').checked=stored.reccieAutomation.autoCover===true;$('auto-cover-assign').checked=stored.reccieAutomation.assignCover===true;$('auto-clear-comments').checked=stored.reccieAutomation.clearCommentsOnMarkYes===true;}
             tracker = stored.reccieTracker || null;
             $('show-progress-bars').checked = stored.reccieProgressBarsEnabled !== false;
 

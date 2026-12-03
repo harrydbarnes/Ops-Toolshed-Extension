@@ -12,6 +12,38 @@ describe('automatic tracker updates',()=>{
         dispatchTrackerWrite.mockReset().mockImplementation(async request=>request.operation==='previewTrackerWrite'?{write:{requestId:'01234567-89ab-cdef-0123-456789abcdef'}}:{tracker,write:{state:'complete',results:[{state:'updated',confirmed:true}]}});
     });
     const run=()=>autoMarkVerified(tracker,{mode:'main',month:'2026-09',rowIds:[2]},context);
+    test('Main Tracker uses the verified report month for preview, commit and storage',async()=>{
+        await autoMarkVerified(tracker,{rowIds:[2]},context);
+        expect(dispatchTrackerWrite.mock.calls.map(([r])=>[r.operation,r.month])).toEqual([
+            ['previewTrackerWrite','2026-09'],['commitTrackerWrite','2026-09']
+        ]);
+        expect(state['reccieTracker:2026-09'].lastAutoUpdate.saved).toBe(1);
+    });
+    describe('All assignments',()=>{
+        const original=chrome.storage.session;
+        beforeEach(()=>{
+            state.recciePreferences.person='__all__';
+            state.reccieConfirmedWriterIdentity='harry.barnes@wppmedia.com';
+            chrome.storage.session={get:jest.fn(async()=>({recciePerUserWriterIdentity:'harry.barnes@wppmedia.com'}))};
+        });
+        afterEach(()=>{chrome.storage.session=original;});
+        test.each(['ops','buyer','group'])('only marks the verified writer in the %s column',async role=>{
+            state.recciePreferences.assignment=role;
+            tracker.rows[0][role]='Harry';
+            tracker.rows.push({...tracker.rows[0],sourceRow:3,dNumber:'D03120201',[role]:'Other'});
+            tracker.checks[3]={...tracker.checks[2]};
+            await autoMarkVerified(tracker,{rowIds:[2,3]},context);
+            expect(dispatchTrackerWrite.mock.calls[0][0].rowIds).toEqual([2]);
+            expect(tracker.lastAutoUpdate.saved).toBe(1);
+        });
+        test('skips missing and mismatched sessions and ambiguous labels',async()=>{
+            chrome.storage.session.get.mockResolvedValueOnce({}).mockResolvedValueOnce({recciePerUserWriterIdentity:'other.user@wppmedia.com'});
+            await run();await run();
+            tracker.rows.push({...tracker.rows[0],sourceRow:3,dNumber:'D03120202',ops:'Harry Jones'});
+            await run();
+            expect(dispatchTrackerWrite).not.toHaveBeenCalled();
+        });
+    });
     test('comment clearing is requested only with its separate opt-in',async()=>{
         state.reccieAutomation.clearCommentsOnMarkYes=true;
         await run();

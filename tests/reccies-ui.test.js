@@ -572,6 +572,31 @@ describe('Reccies sidebar',()=>{
             badge.click();await flush();expect(getData().reccieAutomation.autoMark).toBe(false);
         }finally{dom.window.close();}
     });
+    test('cover and reassignment are separate opt-ins',async()=>{
+        const {dom,win,getData}=create({},liveSource);
+        try{
+            await flush();
+            for(const [id,key] of [['auto-cover','autoCover'],['auto-cover-assign','assignCover']]){
+                const option=win.document.getElementById(id);
+                expect(option.checked).toBe(false);
+                option.click();await flush();
+                expect(getData().reccieAutomation[key]).toBe(true);
+            }
+        }finally{dom.window.close();}
+    });
+    test('cover requires a new preview showing the change of Ops Assigned',async()=>{
+        const {dom,win}=create({},liveSource);
+        try{
+            await flush();
+            win.chrome.runtime.sendMessage.mockImplementation(async request=>({status:'success',write:{requestId:writeId,results:[{dNumber:'D03120200',state:'eligible',before:'No',...(request.assignToMe?{opsBefore:'Harry',opsAfter:'Jett'}:{})}]}}));
+            win.document.querySelector('.tracker-mark-yes').click();await flush();
+            const option=win.document.querySelector('[aria-label="Assign to me"]');
+            expect(option.checked).toBe(false);option.click();await flush();
+            expect(win.chrome.runtime.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({operation:'previewTrackerWrite',assignToMe:true}));
+            expect(win.document.querySelector('dialog').textContent).toContain('Ops Assigned: Harry → Jett');
+            expect(win.document.querySelector('dialog input').checked).toBe(false);
+        }finally{dom.window.close();}
+    });
     test('Mark Yes checks live comments and offers explicit removal with a new preview',async()=>{
         const {dom,win}=create({},liveSource);
         try{
@@ -961,7 +986,8 @@ describe('Reccies sidebar',()=>{
             expect(doc.getElementById('debug-worker-count').value).toBe(String(concurrency));
             doc.getElementById('debug-run').click();await flush();
             expect(win.chrome.runtime.sendMessage).toHaveBeenCalledWith({action:'reccies',operation:'check',revision:'test',rowIds:[2],method:`workers-${concurrency}`});
-            expect([...doc.querySelectorAll('#debug-run,#debug-workers,#check-rows,.segmented-control button')].every(button=>button.disabled)).toBe(true);
+            expect([...doc.querySelectorAll('#debug-run,#debug-workers,.segmented-control button')].every(button=>button.disabled)).toBe(true);
+            expect(doc.getElementById('check-rows').disabled).toBe(false);
             expect(doc.getElementById('message').classList.contains('is-verifying')).toBe(true);
             expect(doc.querySelector('.reccie-status-dot').getAttribute('aria-hidden')).toBe('true');
             expect(doc.querySelector('.reccie-status-dots').getAttribute('aria-hidden')).toBe('true');
@@ -1042,6 +1068,16 @@ describe('Reccies sidebar',()=>{
             });
             expect(JSON.parse(markdown.split('```json\n')[1].split('\n```')[0])).toEqual(report);
             expect(markdown).toContain('Method: 8 concurrent campaign checks');
+            const writeText = jest.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Denied'));
+            Object.defineProperty(win.navigator, 'clipboard', {value: {writeText}});
+            const copy = doc.getElementById('copy-timings');
+            copy.click();
+            await flush();
+            expect(writeText).toHaveBeenCalledWith(markdown);
+            expect(doc.getElementById('copy-timings-status').textContent).toBe('Timings copied.');
+            copy.click();
+            await flush();
+            expect(doc.getElementById('copy-timings-status').textContent).toContain('Could not copy');
             expect(doc.querySelector('a[download]')).toBeNull();
             expect(schedule).toHaveBeenCalledWith(expect.any(Function),1000);
             schedule.mock.calls[0][0]();
@@ -1261,6 +1297,28 @@ test('notes show actual mixed campaign statuses and chips preserve existing comm
  }finally{dom.window.close();}
 });
 
+test.each([0,1])('shows automatic save failures and remaining rows (pending %i)',async pending=>{
+ const {dom,win,getData}=create({}, {type:'google',url:'https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495'},true);
+ try{
+  await flush();
+  const doc=win.document,tracker=getData().reccieTracker;
+  tracker.importedAt=new Date().toISOString();
+  doc.getElementById('auto-mark-tracker').checked=true;
+  win.chrome.runtime.sendMessage.mockImplementation(async request=>{
+   tracker.checks[2]={state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL',checkedAt:new Date().toISOString()};
+   tracker.lastCheckTiming={method:core.verificationMethod(request.method),concurrency:8,campaignsDetail:[],retries:0};
+   tracker.lastAutoUpdate={eligible:1,saved:0,pending,error:'Report month missing.'};
+   return {status:'success',tracker};
+  });
+  doc.getElementById('check-rows').click();await flush();await flush();
+  expect(doc.getElementById('message').textContent).toContain('Report month missing.');
+  expect(doc.getElementById('message').classList.contains('error')).toBe(true);
+  expect(doc.getElementById('message').textContent.includes('save pending')).toBe(Boolean(pending));
+  expect(doc.getElementById('post-verify-banner').hidden).toBe(false);
+  expect(doc.querySelector('.post-verify-sub').textContent).toContain(pending?'pending':'Still marked No');
+  expect(doc.getElementById('post-verify-mark').hidden).toBe(Boolean(pending));
+ }finally{dom.window.close();}
+});
 test('post-verify banner offers batched Mark Yes only for verified-ready rows',async()=>{
  const liveSource={type:'google',url:'https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495'},writeId='01234567-89ab-cdef-0123-456789abcdef';
  const {dom,win,getData}=create({trackerStatus:'any'},liveSource,true);
@@ -1372,5 +1430,75 @@ test('Retry failed banner retries only failed rows, Refresh triggers Google sync
   win.chrome.runtime.sendMessage.mockClear();
   doc.getElementById('refresh-tracker').click();await flush();
   expect(win.chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({operation:'refresh',url:liveSource.url}));
+ }finally{dom.window.close();}
+});
+
+test('clicking verifying button during multi-batch check stops after the in-flight batch and preserves results',async()=>{
+ const {dom,win,getData}=create({trackerStatus:'any'},undefined,true);
+ getData().reccieTracker.rows=Array.from({length:51},(_,i)=>({...base,sourceRow:i+2,dNumber:`D03120${String(i).padStart(2,'0')}`,campaignId:`CP${i}`}));
+ try{
+  await flush();await flush();
+  const doc=win.document,button=doc.getElementById('check-rows');
+  let resolveBatch;
+  const checkCalls=[];
+  win.chrome.runtime.sendMessage.mockImplementation(request=>{
+   if(request.operation==='check'){
+    checkCalls.push(request);
+    return new Promise(resolve=>{resolveBatch=resolve;});
+   }
+   return Promise.resolve({status:'success',tracker:getData().reccieTracker});
+  });
+  button.click();await flush();
+  expect(checkCalls).toHaveLength(1);
+  expect(button.disabled).toBe(false);
+  expect(button.classList.contains('is-verifying')).toBe(true);
+  expect(button.textContent).toContain('Verifying batch 1 of 2 (50 rows)… · Click to stop');
+  button.click();
+  expect(button.disabled).toBe(true);
+  expect(button.classList.contains('is-cancelling')).toBe(true);
+  expect(button.textContent).toContain('Stopping…');
+  checkCalls[0].rowIds.forEach(id=>{getData().reccieTracker.checks[id]={state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL',checkedAt:'2026-10-20T13:00:00Z'};});
+  const method=core.verificationMethod(checkCalls[0].method);
+  getData().reccieTracker.lastCheckTiming={method,concurrency:method.concurrency,campaignsDetail:[],retries:0};
+  resolveBatch({status:'success',tracker:getData().reccieTracker});
+  await flush();await flush();
+  expect(checkCalls).toHaveLength(1);
+  expect(button.disabled).toBe(false);
+  expect(button.classList.contains('is-verifying')).toBe(false);
+  expect(button.classList.contains('is-cancelling')).toBe(false);
+  expect(button.textContent).toBe('Verify Reccie Status');
+  expect(doc.getElementById('search').disabled).toBe(false);
+  expect(doc.getElementById('message').textContent).toBe('Verification stopped after 1 of 2 batches (50 rows checked).');
+  expect(Object.keys(getData().reccieTracker.checks)).toHaveLength(50);
+ }finally{dom.window.close();}
+});
+
+test('clicking verifying button during stale Google Sheet sync stops before sending check batches',async()=>{
+ const liveSource={type:'google',url:'https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495'};
+ const {dom,win,getData}=create({trackerStatus:'any'},liveSource,true);
+ try{
+  await flush();await flush();
+  const doc=win.document,button=doc.getElementById('check-rows');
+  let resolveRefresh;
+  const operations=[];
+  win.chrome.runtime.sendMessage.mockImplementation(request=>{
+   operations.push(request.operation);
+   if(request.operation==='refresh')return new Promise(resolve=>{resolveRefresh=resolve;});
+   return Promise.resolve({status:'success',tracker:getData().reccieTracker});
+  });
+  button.click();await flush();
+  expect(operations).toEqual(['refresh']);
+  expect(button.disabled).toBe(false);
+  expect(button.textContent).toContain('Syncing sheet… · Click to stop');
+  button.click();
+  expect(button.disabled).toBe(true);
+  expect(button.textContent).toContain('Stopping…');
+  resolveRefresh({status:'success',tracker:getData().reccieTracker});
+  await flush();await flush();
+  expect(operations).toEqual(['refresh']);
+  expect(button.disabled).toBe(false);
+  expect(button.classList.contains('is-verifying')).toBe(false);
+  expect(button.textContent).toBe('Verify Reccie Status');
+  expect(doc.getElementById('message').textContent).toBe('Verification stopped.');
  }finally{dom.window.close();}
 });

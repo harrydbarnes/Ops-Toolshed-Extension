@@ -38,6 +38,35 @@ describe('financial verification jobs',()=>{
             : {ok:status===200,status,json:async()=>({status:0,nodes,total:nodes.length})});
     };
     const runDue=async()=>{state.reccieFinancialJobs['CP3G9KS:2026-09'].due=Date.now()-1;await runReccieAlarm({name:RECCIE_ALARM+'CP3G9KS:2026-09'});};
+    test.each([false,true])('All covers only the placement confirmed in Actualise, reassign %s',async assign=>{
+        setupCheck([record('P3FLH1P','D03120200'),record('P3FLH1Q','D03120201')]);
+        state.recciePreferences.person='__all__';
+        state.reccieAutomation={afterFinancial:true,autoMark:true,autoCover:true,assignCover:assign};
+        state.reccieConfirmedWriterIdentity='jett.hudson@wppmedia.com';
+        await chrome.storage.session.set({recciePerUserWriterIdentity:state.reccieConfirmedWriterIdentity});
+        dispatchTrackerWrite.mockImplementation(async request=>request.operation==='previewTrackerWrite'
+            ?{write:{requestId:'cover-receipt'}}
+            :{write:{state:'complete',results:[{state:'updated',confirmed:true}]}});
+        await schedule();await runDue();
+        expect(dispatchTrackerWrite.mock.calls.map(([r])=>r.operation)).toEqual(['previewTrackerWrite','commitTrackerWrite']);
+        const preview=dispatchTrackerWrite.mock.calls[0][0];
+        expect(preview.rowIds).toEqual([2]);
+        expect(!!preview.assignToMe).toBe(assign);
+        expect(state.reccieTracker.checks[3]).toBeUndefined();
+        await chrome.storage.session.remove('recciePerUserWriterIdentity');
+    });
+    test.each(['off','account changed','disabled after confirming'])('does not cover another person when %s',async condition=>{
+        setupCheck([record('P3FLH1P','D03120200')]);
+        state.recciePreferences.person='__all__';
+        state.reccieAutomation={afterFinancial:true,autoMark:true,autoCover:condition!=='off'};
+        state.reccieConfirmedWriterIdentity='jett.hudson@wppmedia.com';
+        await chrome.storage.session.set({recciePerUserWriterIdentity:state.reccieConfirmedWriterIdentity});
+        await schedule();
+        if(condition==='account changed')await chrome.storage.session.set({recciePerUserWriterIdentity:'other@wppmedia.com'});
+        if(condition==='disabled after confirming')state.reccieAutomation.autoCover=false;
+        await runDue();expect(dispatchTrackerWrite).not.toHaveBeenCalled();
+        await chrome.storage.session.remove('recciePerUserWriterIdentity');
+    });
     test('retries a missing changed placement alongside a ready placement, then completes when it appears',async()=>{
         const nodes=[record('P3FLH1P','D03120200')];setupCheck(nodes);
         await schedule({changes:[{month:'2026-09',placementIds:['P3FLH1P','P3FLH1Q']}]});

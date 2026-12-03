@@ -22,8 +22,9 @@ function writeTagged_(snapshot,changes){
     if(!Number.isInteger(id)||id<0)throw Error('RECORD_IDENTIFIER_REQUIRED');
     var tag=snapshot.metadata.filter(function(item){return item.id===id;});
     if(tag.length!==1||tag[0].value!==recordIdentity_(record,record.month))throw Error('RECORD_IDENTIFIER_CHANGED');
-    var width=Math.max(snapshot.columns.rec+1,change.commentColumn||0),values=Array(width).fill(null);
+    var width=Math.max(snapshot.columns.rec+1,change.commentColumn||0,record.opsColumn||0),values=Array(width).fill(null);
     values[snapshot.columns.rec]=change.status;
+    if(record.opsColumn)values[record.opsColumn-1]=record.opsAfter;
     if(change.commentColumn)values[change.commentColumn-1]=change.comments;
     return {dataFilter:{developerMetadataLookup:{metadataId:id}},majorDimension:'ROWS',values:[values]};
   });
@@ -211,20 +212,57 @@ function match_(snapshot,item,month) {
   if(!['','no'].includes(before.trim().toLowerCase()))return Object.assign(result,{state:'skipped',reason:'Unexpected tracker value'});
   return Object.assign(result,{state:'eligible'});
 }
+// Resolve the name on the server. Never accept a replacement owner from the client.
+function coverName_(snapshot,actor) {
+  var configured=PropertiesService.getScriptProperties().getProperty('OPS_NAME_'+actor);
+  if(configured&&/^[A-Za-z][A-Za-z .'-]{0,79}$/.test(configured))return configured.trim();
+  var parts=/^([a-z-]+)\.([a-z-]+)@wppmedia\.com$/.exec(actor);
+  if(!parts)return '';
+  var col=snapshot.display[0].map(function(v){return String(v).trim().toLowerCase();}).indexOf('ops assigned');
+  var names=snapshot.display.slice(1).map(function(row){return String(row[col]||'').trim();});
+  var full=names.find(function(name){return name.toLowerCase()===parts[1]+' '+parts[2];});
+  if(full)return full;
+  if(names.some(function(name){return name.toLowerCase().indexOf(parts[1]+' ')===0;}))return '';
+  return names.find(function(name){return name.toLowerCase()===parts[1];})||'';
+}
+function coverMatch_(snapshot,item,month) {
+  var result=item.clearComments?editMatch_(snapshot,item,month):match_(snapshot,item,month);
+  var headers=snapshot.display[0].map(function(v){return String(v).trim().toLowerCase();}),col=headers.indexOf('ops assigned');
+  if(result.state==='skipped')return result;
+  if(!item.opsAfter||col<0||headers.lastIndexOf('ops assigned')!==col||snapshot.formulas[result.row-1][col])
+    return Object.assign(result,{state:'skipped',confirmed:false,reason:'Cannot verify your Ops name or edit Ops Assigned. Contact the tracker owner.'});
+  var cell=snapshot.sheet.getRange(result.row,col+1),rule=cell.getDataValidation();
+  if(!cell.canEdit()||(rule&&(rule.getCriteriaType()!==SpreadsheetApp.DataValidationCriteria.VALUE_IN_LIST||!rule.getCriteriaValues()[0].includes(item.opsAfter))))
+    return Object.assign(result,{state:'skipped',confirmed:false,reason:'Ops Assigned is protected or requires a different name.'});
+  return Object.assign(result,{kind:'edit',after:'Yes',opsColumn:col+1,opsBefore:String(snapshot.values[result.row-1][col]||''),opsAfter:item.opsAfter,clearComments:item.clearComments});
+}
 function preview_(input,actor) {
   var rows=validate_(input),snapshot=snapshot_(input.mode),id=Utilities.getUuid(),token=Utilities.getUuid();
   var clearing=input.clearComments===true,headers=snapshot.display[0].map(function(value){return String(value).trim().toLowerCase();}),commentColumn=headers.indexOf('comments');
+  var cover=input.assignToMe===true;
+  if(cover&&(!['manual','verified'].includes(input.cause)||input.requirePerUser!==true))throw Error('PER_USER_REQUIRED');
+  var name=cover?coverName_(snapshot,actor):'';
   var results=rows.map(function(row){
+    if(cover){
+      var current=match_(snapshot,row,input.month);
+      if(current.state!=='eligible')return current;
+      var covered=coverMatch_(snapshot,Object.assign({},row,{after:'Yes',commentsAfter:'',clearComments:clearing,opsAfter:name}),input.month);
+      if(!clearing&&covered.row&&commentColumn>=0){
+        var note=String(snapshot.values[covered.row-1][commentColumn]||'');
+        covered.hasComment=!!note.trim();covered.commentPreview=note.slice(0,200);
+      }
+      return covered;
+    }
     if(clearing)return editMatch_(snapshot,{dNumber:row.dNumber,campaignId:row.campaignId,after:'Yes',commentsAfter:''},input.month);
     var result=match_(snapshot,row,input.month);
     if(result.row&&commentColumn>=0){var comment=String(snapshot.values[result.row-1][commentColumn]||'');result.hasComment=!!comment.trim();result.commentPreview=comment.slice(0,200);}
     return result;
   });
   var record={writerVersion:2,actor:actor,mode:input.mode,month:input.month,results:results,token:token,cause:input.cause==='verified'?'Client verified Prisma statuses':'Manual confirmation'};
-  if(clearing)record.kind='edit';
+  if(clearing||cover)record.kind='edit';
   var serialized=JSON.stringify(record);if(serialized.length>30000)throw Error('NOTES_TOO_LARGE_NARROW_SELECTION');
   CacheService.getScriptCache().put('manual:'+id,serialized,600);
-  return {ok:true,requestId:id,token:token,expiresInSeconds:600,mode:input.mode,month:input.month,clearComments:clearing,kind:clearing?'edit':'status',results:results};
+  return {ok:true,requestId:id,token:token,expiresInSeconds:600,mode:input.mode,month:input.month,clearComments:clearing,assignToMe:cover,kind:clearing||cover?'edit':'status',results:results};
 }
 function auditBook_() {
   var id=PropertiesService.getScriptProperties().getProperty('AUDIT_SPREADSHEET_ID');
@@ -351,6 +389,11 @@ function previewEdit_(input,actor) {
 }
 function confirmEdit_(snapshot,prior,month) {
   if(prior.state==='skipped')return prior;
+  if(prior.opsAfter){
+    var live=coverMatch_(snapshot,prior,month);
+    var ok=live.state!=='skipped'&&live.before==='Yes'&&live.opsBefore===prior.opsAfter&&(!prior.clearComments||live.commentsBefore==='');
+    return Object.assign({},prior,{state:ok?'updated':'failed',confirmed:ok,reason:ok?'':'Refresh to check both Reccied and Ops Assigned before retrying.'});
+  }
   var fresh=editMatch_(snapshot,prior,month),confirmed=fresh.state==='eligible'&&fresh.before===prior.after&&fresh.commentsBefore===prior.commentsAfter;
   return Object.assign({},prior,{state:confirmed?'updated':'failed',confirmed:confirmed,reason:confirmed?'':'Could not confirm saved fields. Read the tracker before retrying.'});
 }
@@ -358,12 +401,14 @@ function commitEdit_(input,actor,record,book) {
   var requests=book.getSheetByName('Requests'),changes=book.getSheetByName('Changes'),row=requests.getLastRow()+1,stamp=new Date().toISOString();
   CacheService.getScriptCache().remove('manual:'+input.requestId);
   requests.getRange(row,1,1,7).setValues([[input.requestId,actor,record.mode,record.month,stamp,'pending',JSON.stringify(record.results)]]);SpreadsheetApp.flush();
-  journal_(changes,record.results.map(function(r){return [stamp,input.requestId,actor,record.mode,record.month,r.dNumber,r.campaignId,JSON.stringify({reccied:r.before,comments:r.commentsBefore}),JSON.stringify({reccied:r.after,comments:r.commentsAfter}),r.state==='eligible'?'intent':'skipped',record.cause||'Manual note/status; yellow for non-empty note'];}));
+  journal_(changes,record.results.map(function(r){return [stamp,input.requestId,actor,record.mode,record.month,r.dNumber,r.campaignId,JSON.stringify({reccied:r.before,comments:r.commentsBefore,ops:r.opsBefore}),JSON.stringify({reccied:r.after,comments:r.commentsAfter,ops:r.opsAfter}),r.state==='eligible'?'intent':'skipped',record.cause||'Manual note/status; yellow for non-empty note'];}));
   // Validate and write the selection together so automatic comment removal does not reread the entire report for each row.
   var snapshot=snapshot_(record.mode),eligible=[];
   var results=record.results.map(function(prior,index){
     if(prior.state!=='eligible')return prior;
-    var fresh=editMatch_(snapshot,prior,record.month);
+    var fresh=prior.opsAfter?coverMatch_(snapshot,prior,record.month):editMatch_(snapshot,prior,record.month);
+    if(prior.opsAfter&&(fresh.opsBefore!==prior.opsBefore||fresh.opsColumn!==prior.opsColumn||coverName_(snapshot,actor)!==prior.opsAfter))
+      return Object.assign({},prior,{state:'skipped',confirmed:false,reason:'Ops assignment changed since preview'});
     if(fresh.state!=='eligible'||fresh.before!==prior.before||fresh.commentsBefore!==prior.commentsBefore)return Object.assign({},prior,{state:'skipped',confirmed:false,reason:'Tracker changed since preview'});
     var rule=snapshot.sheet.getRange(fresh.row,snapshot.columns.rec+1).getDataValidation();
     if(rule&&(rule.getCriteriaType()!==SpreadsheetApp.DataValidationCriteria.VALUE_IN_LIST||!rule.getCriteriaValues()[0].includes(prior.after)))return Object.assign({},prior,{state:'skipped',confirmed:false,reason:'Tracker validation needs review'});
@@ -375,7 +420,7 @@ function commitEdit_(input,actor,record,book) {
   var readback;
   try{readback=snapshot_(record.mode);}catch(_){readback=null;}
   eligible.forEach(function(index){results[index]=readback?confirmEdit_(readback,results[index],record.month):Object.assign({},results[index],{state:'failed',confirmed:false,reason:'Save could not be confirmed. Read the tracker before retrying.'});});
-  journal_(changes,results.map(function(r){return [new Date().toISOString(),input.requestId,actor,record.mode,record.month,r.dNumber,r.campaignId,JSON.stringify({reccied:r.before,comments:r.commentsBefore}),JSON.stringify({reccied:r.after,comments:r.commentsAfter}),r.state,r.reason||''];}));
+  journal_(changes,results.map(function(r){return [new Date().toISOString(),input.requestId,actor,record.mode,record.month,r.dNumber,r.campaignId,JSON.stringify({reccied:r.before,comments:r.commentsBefore,ops:r.opsBefore}),JSON.stringify({reccied:r.after,comments:r.commentsAfter,ops:r.opsAfter}),r.state,r.reason||''];}));
   requests.getRange(row,6,1,2).setValues([['complete',JSON.stringify(results)]]);SpreadsheetApp.flush();
   return {ok:true,requestId:input.requestId,mode:record.mode,month:record.month,state:'complete',results:results};
 }

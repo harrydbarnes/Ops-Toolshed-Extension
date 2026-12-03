@@ -1,13 +1,48 @@
 import '../reccie-core.js';
+import '../reccie-writer-mode.js';
 import {dispatchTrackerWrite} from './reccie-writes.js';
 const core=globalThis.reccieCore;
 export const RECCIE_ALARM='ops-reccie-financial:';
 export function assigned(row,prefs){const role=prefs?.assignment==='any'?'ops':prefs?.assignment;return !!prefs?.person&&prefs.person!=='__all__'&&['ops','buyer','group'].includes(role)&&row[role]?.toLowerCase()===prefs.person.toLowerCase();}
+// All is a display filter. Only a verified writer can supply the missing assignment.
+export async function verifiedCoverAccount(){
+    if(!globalThis.opsReccieWriterMode?.perUser)return null;
+    const session=await chrome.storage.session.get('recciePerUserWriterIdentity');
+    const confirmed=await chrome.storage.local.get('reccieConfirmedWriterIdentity');
+    const email=session.recciePerUserWriterIdentity;
+    return email&&email===confirmed.reccieConfirmedWriterIdentity?email:null;
+}
+export async function assignmentPrefs(prefs,tracker){
+    if(prefs?.person!=='__all__'||!globalThis.opsReccieWriterMode?.perUser)return prefs;
+    const role=prefs.assignment==='any'?'ops':prefs.assignment;
+    if(!['ops','buyer','group'].includes(role))return prefs;
+    try{
+        const session=await chrome.storage.session.get('recciePerUserWriterIdentity');
+        const email=session.recciePerUserWriterIdentity?.trim().toLowerCase();
+        const confirmed=await chrome.storage.local.get('reccieConfirmedWriterIdentity');
+        if(!email||email!==confirmed.reccieConfirmedWriterIdentity?.trim().toLowerCase())return prefs;
+        const match=/^([a-z-]+)\.([a-z-]+)@wppmedia\.com$/.exec(email);
+        const labels=new Set(tracker.rows.map(row=>row[role]?.trim().toLowerCase()).filter(Boolean));
+        let person;
+        if(labels.has(email))person=email;
+        else if(match){
+            const first=match[1],full=first+' '+match[2];
+            if(labels.has(full))person=full;
+            else if(labels.has(first)&&![...labels].some(label=>label.startsWith(first+' ')||label.startsWith(first+'.')))person=first;
+        }
+        return person?{...prefs,person,writerEmail:email}:prefs;
+    }catch{return prefs;}
+}
 export async function autoMarkVerified(tracker,request,context){
+    if(!request.month && (!request.mode||request.mode==='main'))request={...request,month:tracker.month};
     const mode=request.mode||'main',key=core.trackerKey(mode,request.month);
     const stored=await chrome.storage.local.get(['reccieAutomation',mode==='main'?'recciePreferences':`${key}:preferences`]);
-    const prefs=stored[mode==='main'?'recciePreferences':`${key}:preferences`];
+    const rawPrefs=stored[mode==='main'?'recciePreferences':`${key}:preferences`];
     if((request.financial&&!stored.reccieAutomation?.afterFinancial)||!stored.reccieAutomation?.autoMark||tracker.source?.type!=='google'||!['main','early'].includes(mode))return tracker;
+    const prefs=await assignmentPrefs(rawPrefs,tracker);
+    // Only the internal Actualise job supplies cover context. A sidebar check cannot opt itself in.
+    const cover=request.financial&&context.cover&&stored.reccieAutomation.autoCover?context.cover:null;
+    const assignToMe=!!(cover?.assign&&stored.reccieAutomation.assignCover);
     const clearComments=stored.reccieAutomation?.clearCommentsOnMarkYes===true;
     const ids=new Set(request.rowIds),now=Date.now();
     // Index every tracker row, including rows outside this request/assignment.
@@ -25,23 +60,32 @@ export async function autoMarkVerified(tracker,request,context){
     }
     const eligible=tracker.rows.filter(row=>{
         const check=tracker.checks?.[row.sourceRow],age=now-Date.parse(check?.checkedAt);
-        return ids.has(row.sourceRow)&&assigned(row,prefs)&&!row.issue&&row.reccied.trim().toLowerCase()!=='yes'&&check?.state==='ready'&&check.reconciled==='1'&&check.buyStatus==='SUCCESSFUL'&&age>=0&&age<300000&&duplicateCounts.get(row.dNumber)?.get(row.campaignId)?.get(row.month)===1;
+        return ids.has(row.sourceRow)&&(cover||assigned(row,prefs))&&!row.issue&&row.reccied.trim().toLowerCase()!=='yes'&&check?.state==='ready'&&check.reconciled==='1'&&check.buyStatus==='SUCCESSFUL'&&age>=0&&age<300000&&duplicateCounts.get(row.dNumber)?.get(row.campaignId)?.get(row.month)===1;
     });
-    const assertOptIn=async()=>{context.assertActive();const settings=(await chrome.storage.local.get('reccieAutomation')).reccieAutomation;if(!settings?.autoMark||(request.financial&&!settings.afterFinancial))throw Error('Automatic tracker updates were switched off.');if(clearComments&&!settings.clearCommentsOnMarkYes)throw Error('Automatic comment removal was switched off. Verify again.');};
+    const assertOptIn=async()=>{context.assertActive();const settings=(await chrome.storage.local.get('reccieAutomation')).reccieAutomation;if(!settings?.autoMark||(request.financial&&!settings.afterFinancial))throw Error('Automatic tracker updates were switched off.');if(cover&&(!settings.autoCover||(assignToMe&&!settings.assignCover)||await verifiedCoverAccount()!==cover.email))throw Error('Cover settings or Google account changed. Check the tracker manually.');
+        if(clearComments&&!settings.clearCommentsOnMarkYes)throw Error('Automatic comment removal was switched off. Verify again.');};
     let current=tracker,saved=0,pending=0,error='';
     for(let offset=0;offset<eligible.length;offset+=100){
         const rows=eligible.slice(offset,offset+100);let requestId;
         try{
             await assertOptIn();
-            const preview=await dispatchTrackerWrite({operation:'previewTrackerWrite',mode,month:request.month,revision:current.revision,rowIds:rows.map(r=>r.sourceRow),...(clearComments?{clearComments:true}:{})}, {...context,automatic:true});
+            const preview=await dispatchTrackerWrite({operation:'previewTrackerWrite',mode,month:request.month,revision:current.revision,rowIds:rows.map(r=>r.sourceRow),...(assignToMe?{assignToMe:true}:{}),...(clearComments?{clearComments:true}:{})}, {...context,automatic:true});
             requestId=preview.write.requestId;await assertOptIn();
             const latest=(await chrome.storage.local.get([key,mode==='main'?'recciePreferences':`${key}:preferences`]));
-            const latestPrefs=latest[mode==='main'?'recciePreferences':`${key}:preferences`];
-            if(rows.some(row=>!assigned(row,latestPrefs)||Date.now()-Date.parse(latest[key]?.checks?.[row.sourceRow]?.checkedAt)>=300000))throw Error('Assignment or verification freshness changed before saving. Verify again.');
-            await saveAutoReceipt(requestId,mode,request.month,{financial:!!request.financial,remaining:eligible.slice(offset+100).map(({dNumber,campaignId,month})=>({dNumber,campaignId,month}))});
+            const latestPrefs=await assignmentPrefs(latest[mode==='main'?'recciePreferences':`${key}:preferences`],latest[key]);
+            if(prefs?.writerEmail!==latestPrefs?.writerEmail)throw Error('Google account changed. Verify again.');
+            if(rows.some(row=>(!cover&&!assigned(row,latestPrefs))||Date.now()-Date.parse(latest[key]?.checks?.[row.sourceRow]?.checkedAt)>=300000))throw Error('Assignment or verification freshness changed before saving. Verify again.');
+            await saveAutoReceipt(requestId,mode,request.month,{financial:!!request.financial,...(cover?{cover}:{}),remaining:eligible.slice(offset+100).map(({dNumber,campaignId,month})=>({dNumber,campaignId,month}))});
             await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),state:'saving',message:`Saving ${rows.length} D numbers; ${eligible.length-offset-rows.length} remaining.`}});
+            const beforeCommit=async()=>{
+                await assertOptIn();
+                if(prefs?.writerEmail){
+                    const live=await assignmentPrefs(rawPrefs,current);
+                    if(live.writerEmail!==prefs.writerEmail)throw Error('Google account changed. Verify again.');
+                }
+            };
             let result;
-            try{result=await dispatchTrackerWrite({operation:'commitTrackerWrite',mode,month:request.month,revision:current.revision,requestId},{...context,automatic:true,beforeCommit:assertOptIn});}
+            try{result=await dispatchTrackerWrite({operation:'commitTrackerWrite',mode,month:request.month,revision:current.revision,requestId},{...context,automatic:true,beforeCommit});}
             catch(failure){
                 if(failure.code!=='TRANSPORT_UNCERTAIN')throw failure;
                 result=await dispatchTrackerWrite({operation:'trackerWriteStatus',mode,month:request.month,requestId},context);
@@ -49,6 +93,8 @@ export async function autoMarkVerified(tracker,request,context){
             if(result.tracker)current=result.tracker;
             if(result.write.state!=='complete'){pending++;break;}
             await clearAutoReceipt(requestId);
+            const unsuccessful=result.write.results.find(r=>!r.confirmed);
+            if(unsuccessful)error=unsuccessful.reason||'Some tracker rows were not saved. Review them manually.';
             saved+=result.write.results.filter(r=>r.confirmed&&r.state==='updated').length;
         }catch(failure){error=failure.message;if(requestId){pending++;}break;}
     }

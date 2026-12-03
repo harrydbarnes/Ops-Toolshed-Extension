@@ -44,6 +44,33 @@ function setup(flags={}){
     const commit=preview=>post({operation:'commit',requestId:preview.requestId,token:preview.token});
     return {context,flags,tagged,backgrounds,data,req,audit,cache,props,write,post,preview,commit,setActor:value=>{actor=value;}};
 }
+describe('covering a colleague',()=>{
+    function cover(clearComments=false){
+        const s=setup({sortAtWrite:true});
+        s.props.set('REQUIRE_PER_USER_user@example.com','true');
+        s.props.set('OPS_NAME_user@example.com','Jett');
+        s.data[0].push('Ops Assigned','Group');
+        s.data[1].push('Harry','Harry');
+        s.data[2].push('Other','Other');
+        const preview=s.preview(undefined,{cause:'manual',requirePerUser:true,assignToMe:true,opsAfter:'Untrusted',clearComments});
+        return {...s,preview};
+    }
+    test.each([false,true])('writes the verified name and Yes together across sorting, clear notes %s',clear=>{
+        const s=cover(clear);
+        expect(s.preview.results[0]).toMatchObject({opsBefore:'Harry',opsAfter:'Jett',state:'eligible'});
+        expect(s.data[1][5]).toBe('Harry');
+        const result=s.commit(s.preview);
+        expect(result.results[0]).toMatchObject({confirmed:true,state:'updated',opsAfter:'Jett'});
+        expect(s.data[2].slice(3)).toEqual(['Yes',clear?'':'Existing note','Jett','Harry']);
+        expect(s.data[1][5]).toBe('Other');
+        expect(s.audit[1][7]).toContain('Harry');
+    });
+    test('an assignment changed since preview prevents both writes',()=>{
+        const s=cover();s.data[1][5]='Alex';
+        expect(s.commit(s.preview).results[0].state).toBe('skipped');
+        expect(s.data[1].slice(3)).toEqual(['No','Existing note','Alex','Harry']);
+    });
+});
 test('preview is read-only; commit saves Yes, reads it back and records actor/before/after',()=>{
     const test=setup(),preview=test.preview();expect(preview.results[0].state).toBe('eligible');expect(test.write).not.toHaveBeenCalled();
     const result=test.commit(preview);expect(result).toMatchObject({ok:true,state:'complete',results:[{state:'updated',before:'No',after:'Yes',confirmed:true}]});expect(test.data[1][3]).toBe('Yes');

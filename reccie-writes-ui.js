@@ -163,7 +163,7 @@
                 if(storedIdentity?.reccieConfirmedWriterIdentity){hasConfirmedAccount=true;if(!interactive&&!activate){checkingSilently=true;syncConnectionLayout();}}
                 if(!await (interactive?chrome.permissions.request({origins}):chrome.permissions.contains({origins})))throw Error("Click 'Connect my Google account' first, then click 'Check access' to allow Google script access.");
                 if(sequence!==connectionSequence)return;
-                if(activate){const stored=await chrome.storage.local.get('reccieAutomation');await chrome.storage.local.set({reccieAutomation:{...(stored.reccieAutomation||{}),autoMark:false,afterFinancial:false,clearCommentsOnMarkYes:false}});}
+                if(activate){const stored=await chrome.storage.local.get('reccieAutomation');await chrome.storage.local.set({reccieAutomation:{...(stored.reccieAutomation||{}),autoMark:false,afterFinancial:false,clearCommentsOnMarkYes:false,autoCover:false,assignCover:false}});}
                 const response=await request(activate?'activatePerUserWriter':'trackerWriteConnection',{confirmAccount:interactive&&!activate},context),connection=response.connection;
                 if(sequence!==connectionSequence)return;
                 checkingSilently=false;
@@ -212,7 +212,7 @@
             }
             return response;
         }
-        async function open(rows,statusOnly,edits,clearComments=false){
+        async function open(rows,statusOnly,edits,clearComments=false,assignToMe=false){
             if(opening)return;
             const context=options.context();if(!available(context))return;
             if(rows&&rows.length>100){options.message('This campaign has more than 100 matching D numbers. Narrow the filters before updating.',true);return;}
@@ -231,12 +231,16 @@
                 }));
             }
             const label=node('label');const confirm=node('input');confirm.type='checkbox';label.append(confirm,document.createTextNode(edits?' I have reviewed these comments and tracker statuses.':rows?.length===1?' I have reconciled this placement and want to mark it Yes.':' I have reconciled these placements and want to mark them Yes.'));
+            const coverLabel=node('label'),cover=node('input');
+            cover.type='checkbox';cover.checked=assignToMe;cover.setAttribute('aria-label','Assign to me');
+            coverLabel.append(cover,document.createTextNode(' Assign to me — change Ops Assigned for the placements I covered'));
+            coverLabel.hidden=!!(statusOnly||edits);
             const removeLabel=node('label'),removeComments=node('input');removeComments.type='checkbox';removeComments.checked=clearComments;removeComments.setAttribute('aria-label','Remove existing comments when marking Yes');removeLabel.append(removeComments,document.createTextNode(' Remove existing comments when marking Yes'));removeLabel.hidden=true;
             const save=node('button',rows?.length===1?'Confirm update':'Confirm updates'),check=node('button','Check save result'),close=node('button','Cancel');
             save.type=check.type=close.type='button';check.hidden=true;save.disabled=true;label.hidden=save.hidden=!!statusOnly;
             const refresh=node('button','Refresh preview');refresh.type='button';refresh.hidden=true;
             const controls=node('div');controls.className='tracker-write-controls';controls.append(close,refresh,check,save);
-            dialog.append(title,intro,status,list,label,removeLabel,controls);document.body.append(dialog);
+            dialog.append(title,intro,status,list,label,coverLabel,removeLabel,controls);document.body.append(dialog);
             let pollTimer=null,pollCount=0,closed=false,completed=false;
             let working=false,preview=null,requestId=statusOnly?latest?.requestId:null;
             function closeDialog(afterClose){
@@ -246,8 +250,8 @@
                 if(!window.reccieUi?.closeDialog(dialog,finish))finish();
             }
             const topClose=addCloseButton(dialog,()=>closeDialog());
-            function work(value){working=value;topClose.disabled=value;removeComments.disabled=value;refresh.disabled=value;close.disabled=value;check.disabled=value;confirm.disabled=value;save.disabled=value||!confirm.checked||!preview?.results?.some(r=>['eligible','already_yes','unchanged'].includes(r.state));}
-            function display(results){list.replaceChildren(...(results||[]).map(r=>node('li',`${r.dNumber}: ${r.state==='eligible'?`${r.before||'Blank'} → ${r.after||'Yes'}${edits?' · '+(r.commentsAfter||'(empty comment)'):''}`:r.state==='already_yes'?'Already Yes':r.state==='updated'?`Saved ${r.after||'Yes'}${typeof r.commentsAfter==='string'?' · '+r.commentsAfter:''}`:r.reason||r.state}`)));}
+            function work(value){working=value;topClose.disabled=value;cover.disabled=value;removeComments.disabled=value;refresh.disabled=value;close.disabled=value;check.disabled=value;confirm.disabled=value;save.disabled=value||!confirm.checked||!preview?.results?.some(r=>['eligible','already_yes','unchanged'].includes(r.state));}
+            function display(results){list.replaceChildren(...(results||[]).map(r=>node('li',`${r.dNumber}: ${r.state==='eligible'?`${r.before||'Blank'} → ${r.after||'Yes'}${edits?' · '+(r.commentsAfter||'(empty comment)'):''}`:r.state==='already_yes'?'Already Yes':r.state==='updated'?`Saved ${r.after||'Yes'}${typeof r.commentsAfter==='string'?' · '+r.commentsAfter:''}`:r.reason||r.state}${r.opsAfter&&['eligible','updated'].includes(r.state)?' · Ops Assigned: '+(r.opsBefore||'Unassigned')+' → '+r.opsAfter:''}`)));}
             function scheduleCheck(){
                 clearTimeout(pollTimer);
                 if(closed)return;
@@ -255,7 +259,7 @@
                 pollTimer=setTimeout(()=>{pollCount++;void checkResult();},5000);
             }
             function receipt(response){
-                removeLabel.hidden=true;
+                coverLabel.hidden=removeLabel.hidden=true;
                 clearTimeout(pollTimer);
                 refresh.hidden=true;
                 const result=response.write;display(result.results);label.hidden=save.hidden=true;check.hidden=result.state==='complete';close.textContent='Close';
@@ -269,13 +273,14 @@
                 else {showStatus('No save receipt is available yet. Checking automatically before another update can be started.',true);scheduleCheck();}
             }
             async function checkResult(){if(closed||working)return;clearTimeout(pollTimer);work(true);showStatus('Checking save result',true);try{receipt(await request('trackerWriteStatus',{requestId},context));}catch(error){if(accessErrors.has(error.code)){showStatus(error.message);close.textContent='Close';}else{showStatus(`${error.message} Checking again automatically.`,true);scheduleCheck();}}finally{work(false);}}
-            refresh.addEventListener('click',()=>{if(working)return;closeDialog(()=>void open(rows,false,edits,clearComments));});
-            removeComments.addEventListener('change',()=>{if(working)return;const selected=removeComments.checked;closeDialog(()=>void open(rows,false,edits,selected));});
+            refresh.addEventListener('click',()=>{if(working)return;closeDialog(()=>void open(rows,false,edits,clearComments,assignToMe));});
+            cover.addEventListener('change',()=>{if(working)return;const selected=cover.checked;closeDialog(()=>void open(rows,false,edits,clearComments,selected));});
+            removeComments.addEventListener('change',()=>{if(working)return;const selected=removeComments.checked;closeDialog(()=>void open(rows,false,edits,selected,assignToMe));});
             close.addEventListener('click',closeDialog);dialog.addEventListener('cancel',event=>{event.preventDefault();closeDialog();});
             confirm.addEventListener('change',()=>work(false));check.addEventListener('click',checkResult);
             save.addEventListener('click',async()=>{
                 if(working||!confirm.checked||!preview)return;
-                work(true);requestId=preview.requestId;remember(requestId,context);label.hidden=save.hidden=removeLabel.hidden=refresh.hidden=check.hidden=true;showStatus('Saving to the tracker',true);
+                work(true);requestId=preview.requestId;remember(requestId,context);label.hidden=save.hidden=coverLabel.hidden=removeLabel.hidden=refresh.hidden=check.hidden=true;showStatus('Saving to the tracker',true);
                 try{receipt(await request('commitTrackerWrite',{requestId},context));}
                 catch(error){
                     label.hidden=save.hidden=true;close.textContent='Close';
@@ -295,7 +300,7 @@
                 const allowed=await chrome.permissions.request({origins});if(!allowed)throw Error('Google script access was not granted.');
                 if(statusOnly){receipt(await request('trackerWriteStatus',{requestId},context));}
                 else{
-                    const response=await request(edits?'previewTrackerEdit':'previewTrackerWrite',{rowIds:rows.map(r=>r.sourceRow),...(edits?{edits}:clearComments?{clearComments:true}:{})},context);preview=response.write;display(preview.results);
+                    const response=await request(edits?'previewTrackerEdit':'previewTrackerWrite',{rowIds:rows.map(r=>r.sourceRow),...(assignToMe?{assignToMe:true}:{}),...(edits?{edits}:clearComments?{clearComments:true}:{})},context);preview=response.write;display(preview.results);
                     if(!edits){
                         const commented=preview.results.filter(item=>item.hasComment||item.commentsBefore?.trim());
                         removeLabel.hidden=!commented.length&&!clearComments;
