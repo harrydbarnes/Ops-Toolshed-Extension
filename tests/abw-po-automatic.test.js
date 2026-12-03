@@ -187,3 +187,33 @@ test('retries a denied context after the same Prisma tab finishes signing in', a
         global.fetch = originalFetch;
     }
 });
+
+test('retries when Prisma finishes navigating while a check is in flight', async () => {
+    const previousChrome = global.chrome;
+    const previousFetch = global.fetch;
+    const job = { id: 'signin-during-lookup', booking };
+    const tab = { url: 'https://go.mediaocean.com/campaign-management/?_ctx=test-context' };
+    const native = jest.fn(async (_host, request) => request.action === 'poll'
+        ? { jobs: [job], poProgress: true } : { ok: true });
+    let resolveFirstLookup;
+    let notifyStarted;
+    const started = new Promise(resolve => { notifyStarted = resolve; });
+    global.chrome = { runtime: { sendNativeMessage: native }, tabs: { query: async () => [tab] } };
+    global.fetch = jest.fn().mockImplementationOnce(() => new Promise(resolve => {
+        resolveFirstLookup = resolve;
+        notifyStarted();
+    })).mockResolvedValueOnce({ ok: true, json: async () => [row] });
+    try {
+        const checking = pollAutomaticPoChecks();
+        await started;
+        retryPoWhenPrismaReady(tab, true);
+        resolveFirstLookup({ ok: false, status: 401 });
+        await checking;
+        await new Promise(resolve => setImmediate(resolve));
+        const verdicts = native.mock.calls.map(([, request]) => request.status).filter(Boolean);
+        expect(verdicts).toEqual(['checking', 'signin', 'checking', 'checked']);
+    } finally {
+        global.chrome = previousChrome;
+        global.fetch = previousFetch;
+    }
+});

@@ -9,6 +9,8 @@ let polling = false;
 let pollAgain = false;
 let watchPort = null;
 let retryWatchAfter = 0;
+let reconnectTimer;
+let prismaReadyRevision = 0;
 const activeJobs = new Set();
 const pausedJobs = new Map();
 
@@ -41,7 +43,7 @@ export async function checkAutomaticPo(raw, context, fetchRows = fetch, readFrom
         const body = globalThis.abwPoVerdict.lookupBody({ ...booking, product });
         try {
             const response = await fetchRows(PRISMA_ORIGIN + '/campaign-service/secure/purchaseOrder/list', {
-                method: 'PUT', credentials: 'include', redirect: 'manual', signal: AbortSignal.timeout(8000),
+                method: 'PUT', credentials: 'include', redirect: 'manual', signal: AbortSignal.timeout(readFromTab ? 3000 : 8000),
                 headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'x-mo-context': context },
                 body,
             });
@@ -74,12 +76,15 @@ export async function checkAutomaticPo(raw, context, fetchRows = fetch, readFrom
 function dispatchJob(job, tasks, work) {
     if (activeJobs.has(job.id)) return;
     activeJobs.add(job.id);
-    tasks.push(work().finally(() => activeJobs.delete(job.id)));
+    tasks.push(work().finally(() => activeJobs.delete(job.id)).then(retry => {
+        if (retry) void pollAutomaticPoChecks();
+    }));
 }
 
 async function runPoJob(job, tab, context, canReportProgress) {
     const message = (action, status) =>
         chrome.runtime.sendNativeMessage(HOST, { action, id: job.id, status });
+    const readyRevision = prismaReadyRevision;
     if (canReportProgress) {
         if (!parseBooking(job.booking)) {
             await message('complete', 'unavailable');
@@ -89,16 +94,22 @@ async function runPoJob(job, tab, context, canReportProgress) {
         if (pausedJobs.has(job.id) && pausedJobs.get(job.id) === context) return;
         await message('progress', context ? 'checking' : 'needs_prisma');
         if (!context) {
+            if (readyRevision !== prismaReadyRevision) return true;
             pausedJobs.set(job.id, context);
             return;
         }
     }
-    const status = await checkAutomaticPo(job.booking, context, fetch, chrome.scripting
+    const status = await checkAutomaticPo(job.booking, context, fetch, chrome.scripting && !tab?.discarded
         ? body => queryPurchaseOrdersInTab(tab, body, chrome.scripting)
         : undefined);
     if (canReportProgress && status === 'signin') {
         await message('progress', status);
-        pausedJobs.set(job.id, context);
+        if (readyRevision === prismaReadyRevision) {
+            pausedJobs.set(job.id, context);
+        } else {
+            // Navigation finished while this lookup was still using the previous session.
+            return true;
+        }
     } else {
         await message('complete', status);
         pausedJobs.delete(job.id);
@@ -159,9 +170,12 @@ function startNativeWatch() {
     try {
         const port = chrome.runtime.connectNative(HOST);
         watchPort = port;
+        let acknowledged = false;
         port.onDisconnect.addListener(() => {
             void chrome.runtime.lastError;
-            if (watchPort === port) watchPort = null;
+            if (watchPort !== port) return;
+            watchPort = null;
+            if (acknowledged) reconnectTimer = setTimeout(startNativeWatch, 1000);
         });
         port.onMessage.addListener(reply => {
             if (watchPort !== port) return;
@@ -171,6 +185,7 @@ function startNativeWatch() {
                 stopAutomaticPoWatch();
                 return;
             }
+            acknowledged = true;
             if (reply.changed) void pollAutomaticPoChecks();
             port.postMessage({ action: 'watch' });
         });
@@ -181,15 +196,17 @@ function startNativeWatch() {
 }
 
 export function stopAutomaticPoWatch() {
+    clearTimeout(reconnectTimer);
     const port = watchPort;
     watchPort = null;
     port?.disconnect();
 }
 
 export function retryPoWhenPrismaReady(tab, completedNavigation = false) {
-    if (tab?.incognito || !pausedJobs.size) return;
+    if (tab?.incognito || tab?.discarded) return;
     const context = campaignContext(tab);
-    if (!context) return;
+    if (!context || (!completedNavigation && !pausedJobs.size)) return;
+    prismaReadyRevision++;
     if (completedNavigation) {
         for (const [id, previousContext] of pausedJobs) {
             if (previousContext === context) pausedJobs.delete(id);
