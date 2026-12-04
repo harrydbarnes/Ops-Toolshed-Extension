@@ -121,6 +121,8 @@ details.reccie-is-open > summary::before { transform: rotate(45deg); }
 .stop-verify:hover:not(:disabled){background:#f5f2fc;border-color:#5b4ba8}
 .stop-verify[hidden]{display:none}
 .stop-icon{width:9px;height:9px;border-radius:2px;background:currentColor;display:inline-block;flex-shrink:0}
+.reverify-all-btn{font-size:12px;padding:5px 10px;margin:0 0 10px;color:#5142a4;border-color:#d8d3f0;background:#fff}
+.reverify-all-btn:hover:not(:disabled){background:#f5f2fc;border-color:#5b4ba8}
 
 button.readonly{border:0;cursor:pointer;font-family:inherit;transition:filter 120ms ease,background 120ms ease}button.readonly:hover{filter:brightness(0.93)}button.readonly:focus-visible{outline:2px solid #8b72d6;outline-offset:2px}.automation-title{font-size:13px;font-weight:650;margin:12px 0 6px;color:#3e3952}#sheet-hint{margin:2px 0 6px;font-size:12px}.checkbar-actions{display:flex;align-items:center;gap:8px}.mark-all-ready{font-size:12px;font-weight:600;background:#e5f4eb;color:#216545;border:1px solid #c2e5d1;border-radius:7px;padding:9px 12px;cursor:pointer;white-space:nowrap;transition:background 120ms ease}.mark-all-ready:hover{background:#d5edd1}
 #background-progress,#automation-status{white-space:pre-line;line-height:1.45}

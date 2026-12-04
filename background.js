@@ -1,4 +1,4 @@
-import {runReccieAlarm,restoreReccieAlarms} from './background/reccies.js';
+import {runReccieAlarm,restoreReccieAlarms,ensureBackgroundSyncAlarms} from './background/reccies.js';
 import { initializeAnnualLeave } from './background/annual-leave.js';
 import { handleHelpGuidesPanelEvent, messageHandlers } from './background/message-handlers.js';
 import { migrateStats } from './background/stats-manager.js';
@@ -151,7 +151,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     if (!isFeatureModeActive()) return;
     if (alarm.name === ABW_PO_ALARM) {
       await startAutomaticPoPolling();
-    } else if (alarm.name.startsWith('ops-reccie-financial:')) {
+    } else if (alarm.name.startsWith('ops-reccie-')) {
       await runReccieAlarm(alarm);
     } else if (alarm.name === FINANCE_TIMING_ALARM) {
       await pollFinanceTimings(isFeatureModeActive);
@@ -606,6 +606,10 @@ async function restoreFeatureResources() {
 }
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName === 'local' && changes.reccieAutomation && isFeatureModeActive()) {
+    ensureBackgroundSyncAlarms?.(changes.reccieAutomation.newValue).catch(() => {});
+    return;
+  }
   if (areaName === 'sync' && changes.approvalTrackingEnabled && !changes[MASTER_FEATURE_KEY] && !changes[AUDIENCE_KEY]) {
     setupApprovalAlarm().catch(error => console.error('Could not update approval alarm:', error));
     return;

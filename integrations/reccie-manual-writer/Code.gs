@@ -147,7 +147,7 @@ function doPost(e) {
   try {
     var actor = actor_(), input;
     try { input = JSON.parse(e && e.postData && e.postData.contents || '{}'); } catch (_) { throw Error('INVALID_REQUEST'); }
-    if (!input || !['preview','previewEdit','commit','status','connection','activatePerUser'].includes(input.operation)) throw Error('INVALID_REQUEST');
+    if (!input || !['preview','previewEdit','commit','autoCommit','status','connection','activatePerUser','getSharedChecks','putSharedChecks'].includes(input.operation)) throw Error('INVALID_REQUEST');
     if(input.operation!=='connection'&&input.expectedEmail&&String(input.expectedEmail).trim().toLowerCase()!==actor)throw Error('ACCOUNT_CHANGED');
     if(input.operation==='connection')return reply_(writerConnection_(input.mode));
     if(input.operation==='activatePerUser'){
@@ -163,6 +163,8 @@ function doPost(e) {
       if(!writerConnection_(input.mode).ready)throw Error('PER_USER_ACCESS_REQUIRED');
     }
     if (input.operation === 'status') return reply_(receipt_(input.requestId,actor));
+    if (input.operation === 'getSharedChecks') return reply_(getSharedChecks_(input));
+    if (input.operation === 'putSharedChecks') return reply_(putSharedChecks_(input));
     if (!enabled_()) throw Error('MANUAL_WRITES_DISABLED');
     // Previews only read live rows and create a private cache token. Commits revalidate under the writer lock.
     if (input.operation === 'previewEdit') return reply_(previewEdit_(input,actor));
@@ -170,6 +172,7 @@ function doPost(e) {
     lock = LockService.getScriptLock(); acquired = lock.tryLock(10000);
     if (!acquired) throw Error('BUSY_TRY_AGAIN');
     actor_(); if (!enabled_()) throw Error('MANUAL_WRITES_DISABLED');
+    if (input.operation === 'autoCommit') return reply_(autoCommit_(input,actor));
     return reply_(commit_(input,actor));
   } catch (error) { return fail_(error); }
   finally { if (acquired) lock.releaseLock(); }
@@ -476,4 +479,107 @@ function commitEdit_(input,actor,record,book) {
   journal_(changes,results.map(function(r){return [new Date().toISOString(),input.requestId,actor,record.mode,record.month,r.dNumber,r.campaignId,JSON.stringify({reccied:r.before,comments:r.commentsBefore,ops:r.opsBefore}),JSON.stringify({reccied:r.after,comments:r.commentsAfter,ops:r.opsAfter}),r.state,r.reason||''];}));
   requests.getRange(row,6,1,2).setValues([['complete',JSON.stringify(results)]]);SpreadsheetApp.flush();
   return {ok:true,requestId:input.requestId,mode:record.mode,month:record.month,state:'complete',results:results};
+}
+function autoCommit_(input,actor){
+  if(!validId_(input.requestId))throw Error('INVALID_REQUEST_ID');
+  if(input.cause!=='verified')throw Error('INVALID_REQUEST');
+  var book=auditBook_(),requests=book.getSheetByName('Requests'),existing=requestRow_(requests,input.requestId,actor);
+  if(existing)return receipt_(input.requestId,actor,true);
+  var rows=validate_(input),clearing=input.clearComments===true,cover=input.assignToMe===true;
+  if(cover&&input.requirePerUser!==true)throw Error('PER_USER_REQUIRED');
+  var snapshot=snapshot_(input.mode),name=cover?coverName_(snapshot,actor):'';
+  var results=rows.map(function(row){
+    if(cover){
+      var current=match_(snapshot,row,input.month);
+      if(current.state!=='eligible')return current;
+      return coverMatch_(snapshot,Object.assign({},row,{after:'Yes',commentsAfter:'',clearComments:clearing,opsAfter:name}),input.month);
+    }
+    if(clearing)return editMatch_(snapshot,{dNumber:row.dNumber,campaignId:row.campaignId,after:'Yes',commentsAfter:''},input.month);
+    return match_(snapshot,row,input.month);
+  });
+  var isEdit=clearing||cover,stamp=new Date().toISOString(),changes=book.getSheetByName('Changes');
+  var requestRow=requests.getLastRow()+1;
+  requests.getRange(requestRow,1,1,7).setValues([[input.requestId,actor,input.mode,input.month,stamp,'pending',JSON.stringify(results)]]);SpreadsheetApp.flush();
+  var eligible=[];
+  results.forEach(function(result,index){
+    if(result.state!=='eligible')return;
+    var rule=snapshot.sheet.getRange(result.row,snapshot.columns.rec+1).getDataValidation();
+    if(rule&&(rule.getCriteriaType()!==SpreadsheetApp.DataValidationCriteria.VALUE_IN_LIST||!rule.getCriteriaValues()[0].includes('Yes'))){
+      results[index]=Object.assign({},result,{state:'skipped',confirmed:false,reason:'Tracker validation needs review'});
+      return;
+    }
+    eligible.push(index);
+  });
+  journal_(changes,eligible.map(function(index){
+    var r=results[index];
+    return isEdit
+      ?[stamp,input.requestId,actor,input.mode,input.month,r.dNumber,r.campaignId,JSON.stringify({reccied:r.before,comments:r.commentsBefore,ops:r.opsBefore}),JSON.stringify({reccied:'Yes',comments:r.commentsAfter,ops:r.opsAfter}),'intent','Client verified Prisma statuses']
+      :[stamp,input.requestId,actor,input.mode,input.month,r.dNumber,r.campaignId,r.before,'Yes','intent','Client verified Prisma statuses'];
+  }));
+  var writeError=false;
+  try{
+    if(eligible.length){
+      writeTagged_(snapshot,eligible.map(function(index){
+        var r=results[index];
+        return isEdit?{record:r,status:'Yes',comments:r.commentsAfter,commentColumn:r.commentColumn}:{record:r,status:'Yes'};
+      }));
+    }
+  }catch(_){writeError=true;}
+  var readback;
+  try{readback=snapshot_(input.mode);}catch(_){readback=null;}
+  results.forEach(function(result,index){
+    if(!eligible.includes(index)&&result.state!=='already_yes')return;
+    if(isEdit&&eligible.includes(index)){
+      results[index]=readback?confirmEdit_(readback,Object.assign({},result,{after:'Yes'}),input.month):Object.assign({},result,{state:'failed',confirmed:false,reason:'Save could not be confirmed. Read the tracker before retrying.'});
+      return;
+    }
+    var wasWritten=eligible.includes(index),after=readback?match_(readback,result,input.month):null;
+    results[index]=Object.assign({},result,{
+      state:after&&after.state==='already_yes'?(wasWritten?'updated':'already_yes'):'failed',
+      after:after&&after.state==='already_yes'?'Yes':null,
+      confirmed:!!after&&after.state==='already_yes',
+      reason:after&&after.state==='already_yes'?'':writeError?'Write failed; refresh the tracker before retrying':'Could not confirm saved Yes; refresh the tracker'
+    });
+  });
+  journal_(changes,results.map(function(r){
+    return isEdit
+      ?[new Date().toISOString(),input.requestId,actor,input.mode,input.month,r.dNumber,r.campaignId,JSON.stringify({reccied:r.before,comments:r.commentsBefore,ops:r.opsBefore}),JSON.stringify({reccied:r.after,comments:r.commentsAfter,ops:r.opsAfter}),r.state,r.reason||'']
+      :[new Date().toISOString(),input.requestId,actor,input.mode,input.month,r.dNumber,r.campaignId,r.before||'',r.after||'',r.state,r.reason||''];
+  }));
+  requests.getRange(requestRow,6,1,2).setValues([['complete',JSON.stringify(results)]]);SpreadsheetApp.flush();
+  return {ok:true,requestId:input.requestId,mode:input.mode,month:input.month,assignToMe:cover,clearComments:clearing,kind:isEdit?'edit':'status',state:'complete',results:results};
+}
+function getSharedChecks_(input){
+  if(!Array.isArray(input.keys)||input.keys.length>50)throw Error('INVALID_REQUEST');
+  var cache=CacheService.getScriptCache(),requested=[],cacheKeys=[];
+  input.keys.forEach(function(item){
+    if(!item||!/^CP[A-Z0-9]{3,20}$/.test(item.campaignId||'')||!/^20\d\d-(0[1-9]|1[0-2])$/.test(item.month||''))return;
+    var pair=item.campaignId+':'+item.month,key='sc:'+pair;
+    if(requested.some(function(r){return r.pair===pair;}))return;
+    requested.push({pair:pair,key:key});cacheKeys.push(key);
+  });
+  var cached=cacheKeys.length?(cache.getAll?cache.getAll(cacheKeys):cacheKeys.reduce(function(map,key){map[key]=cache.get(key);return map;},{})):{},hits={};
+  requested.forEach(function(entry){
+    var raw=cached[entry.key];
+    if(!raw)return;
+    try{var parsed=JSON.parse(raw);if(parsed&&parsed.checkedAt&&Array.isArray(parsed.records))hits[entry.pair]=parsed;}catch(_){}
+  });
+  return {ok:true,hits:hits};
+}
+function putSharedChecks_(input){
+  if(!Array.isArray(input.entries)||input.entries.length>50)throw Error('INVALID_REQUEST');
+  var cache=CacheService.getScriptCache(),values={};
+  input.entries.forEach(function(entry){
+    if(!entry||!/^CP[A-Z0-9]{3,20}$/.test(entry.campaignId||'')||!/^20\d\d-(0[1-9]|1[0-2])$/.test(entry.month||'')||
+       typeof entry.checkedAt!=='string'||!/^[0-9T:.Z-]{10,40}$/.test(entry.checkedAt)||!Array.isArray(entry.records))return;
+    var compact=entry.records.slice(0,500).filter(function(r){var ok=r&&r.ok!=null?String(r.ok):'';return r&&/^D\d{5,15}$/.test(r.d||'')&&['','0','1'].includes(ok)&&typeof r.st==='string'&&r.st.length<=40;})
+      .map(function(r){return {d:r.d,ok:r.ok==null?'':String(r.ok),st:r.st};});
+    var serialized=JSON.stringify({checkedAt:entry.checkedAt,records:compact});
+    if(serialized.length<=90000)values['sc:'+entry.campaignId+':'+entry.month]=serialized;
+  });
+  if(Object.keys(values).length){
+    if(cache.putAll)cache.putAll(values,600);
+    else Object.keys(values).forEach(function(key){cache.put(key,values[key],600);});
+  }
+  return {ok:true,stored:Object.keys(values).length};
 }

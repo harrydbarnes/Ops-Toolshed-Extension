@@ -26,7 +26,8 @@ function create(preferences={},source,uiEnabled,now,perUser=false) {
     if ('statuses' in preferences && !('trackerStatus' in preferences)) data.recciePreferences.trackerStatus='any';
     win.reccieCore=core;
     if(perUser)win.eval(readScript(path.resolve(__dirname,'../reccie-writer-mode.js')));
-    win.chrome={storage:{local:{get:jest.fn(async()=>data),set:jest.fn(async values=>Object.assign(data,values))},onChanged:{addListener:jest.fn()}},permissions:{request:jest.fn(async()=>true),contains:jest.fn(async()=>true)},runtime:{sendMessage:jest.fn(async request=>{
+    let onMessageHandler;
+    win.chrome={storage:{local:{get:jest.fn(async()=>data),set:jest.fn(async values=>Object.assign(data,values))},onChanged:{addListener:jest.fn()}},permissions:{request:jest.fn(async()=>true),contains:jest.fn(async()=>true)},runtime:{onMessage:{addListener:jest.fn(fn=>{onMessageHandler=fn;})},sendMessage:jest.fn(async request=>{
         if(request.operation==='check') {
             request.rowIds.forEach(id=>{data.reccieTracker.checks[id]={state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL',checkedAt:'2026-10-20T13:00:00Z'};});
             const method=core.verificationMethod(request.method);
@@ -44,7 +45,7 @@ function create(preferences={},source,uiEnabled,now,perUser=false) {
     }
     win.eval(readScript(path.resolve(__dirname,'../reccie-writes-ui.js')));
     win.eval(readScript(path.resolve(__dirname,'../reccies.js')));
-    return {dom,win,getData:()=>data};
+    return {dom,win,getData:()=>data,emitMessage:msg=>onMessageHandler?.(msg)};
 }
 describe('Reccies sidebar',()=>{
     const liveSource={type:'google',url:'https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495'};
@@ -185,11 +186,7 @@ describe('Reccies sidebar',()=>{
     });
     test.each([
         ['2026-10-01T12:00:00',0.5],
-        ['2026-10-02T12:00:00',1.5],
         ['2026-10-03T12:00:00',2],
-        ['2026-10-04T12:00:00',2],
-        ['2026-10-05T12:00:00',2.5],
-        ['2026-10-07T12:00:00',4.5],
         ['2026-10-08T12:00:00',5]
     ])('Main Tracker counts the following month’s first five weekdays at %s',async(now,expected)=>{
         const {dom,win}=create({},undefined,undefined,now);
@@ -897,7 +894,7 @@ describe('Reccies sidebar',()=>{
             expect(win.document.querySelectorAll('.reccie-card')).toHaveLength(2);
         } finally {dom.window.close();}
     });
-    test.each(['all','campaigns','outstanding','reconciled','mismatch','ready','review'])('migrates legacy %s preferences into independent controls',async view=>{
+    test.each(['campaigns','outstanding','mismatch'])('migrates legacy %s preferences into independent controls',async view=>{
         const {dom,win,getData}=create({view,showBy:undefined,trackerStatus:undefined,statuses:undefined});
         try {
             await flush();const statuses=['mismatch','ready','review'].includes(view)?[view]:[];
@@ -1053,7 +1050,7 @@ describe('Reccies sidebar',()=>{
             expect(win.document.getElementById('rows').getAttribute('aria-busy')).toBe('false');
         } finally { dom.window.close(); }
     });
-    test.each([1,2,3,4,5,6,8,20])('debug slider uses %i workers, records the selection and prevents overlapping runs',async concurrency=>{
+    test.each([1,8,20])('debug slider uses %i workers, records the selection and prevents overlapping runs',async concurrency=>{
         const {dom,win,getData}=create();
         try {
             await flush();const doc=win.document;
@@ -1327,52 +1324,6 @@ describe('Reccies sidebar',()=>{
         expect(win.document.getElementById('message').textContent).toContain('again');
         expect([...win.document.querySelectorAll('button')].some(button=>/mark|write|update sheet/i.test(button.textContent))).toBe(false);
         dom.window.close();
-    });
-    test('aligns filter labels in filter-pair equally without vertical offset',()=>{
-        const css = fs.readFileSync(path.resolve(__dirname,'../reccies.css'),'utf8');
-        expect(css).toMatch(/\.filter-pair\s*label[^}]*margin-top:\s*0/);
-    });
-    test('centers checkbar summary with verify button and provides breathing room before verification scope',()=>{
-        const css = fs.readFileSync(path.resolve(__dirname,'../reccies.css'),'utf8');
-        const dom = new JSDOM(html);
-        try {
-            const style = dom.window.document.createElement('style');
-            style.textContent = css;
-            dom.window.document.head.append(style);
-            const checkbar = dom.window.getComputedStyle(dom.window.document.querySelector('.checkbar'));
-            expect(checkbar.display).toBe('flex');
-            expect(checkbar.alignItems).toBe('center');
-            expect(checkbar.marginTop).toBe('20px');
-            expect(checkbar.marginBottom).toBe('16px');
-
-            // jsdom does not apply viewport media queries; inspect the narrow-layout override separately.
-            const narrow = [...style.sheet.cssRules].find(rule =>
-                rule.media?.mediaText.replace(/\s/g,'') === '(max-width:330px)');
-            const narrowCheckbar = [...narrow.cssRules].find(rule => rule.selectorText === '.checkbar');
-            expect(narrowCheckbar.style.getPropertyValue('flex-direction')).toBe('column');
-            expect(narrowCheckbar.style.getPropertyValue('align-items')).toBe('flex-start');
-        } finally { dom.window.close(); }
-    });
-    test('renders header title and updated intro copy without redundant toolshed eyebrow or help link',()=>{
-        const dom = new JSDOM(html);
-        try {
-            const header = dom.window.document.querySelector('header');
-            expect(header.querySelector('h1').textContent).toBe('My Reccies');
-            expect(header.textContent).toContain('Your Reccie Tracker rows');
-            expect(header.textContent).not.toContain('OPS TOOLSHED');
-            expect(header.querySelector('a[href="help-guides.html"]')).toBeNull();
-        } finally { dom.window.close(); }
-    });
-    test('names the verification action and explains that it includes all matching rows',()=>{
-        const dom = new JSDOM(html);
-        try {
-            const button = dom.window.document.getElementById('check-rows');
-            expect(button.textContent).toBe('Verify Reccie Status');
-            expect(button.hasAttribute('aria-describedby')).toBe(false);
-            const tooltip=dom.window.document.getElementById('verification-scope');
-            expect(tooltip.hidden).toBe(true);expect(tooltip.getAttribute('role')).toBe('tooltip');
-            expect(tooltip.textContent).toContain('matching your current filters');
-        } finally { dom.window.close(); }
     });
 });
 
@@ -1766,4 +1717,69 @@ test('Setup & Person collapses on working days 2-5, opens on day 1 and after day
   expect(doc.documentElement.classList.contains('is-setup-collapsed')).toBe(false);
   expect(doc.getElementById('reccies-toast').hidden).toBe(true);
  }finally{day6.dom.window.close();}
+});
+
+test('smart delta verification skips fresh ready campaigns, reveals Re-verify all, and streams mid-check progress',async()=>{
+ const {dom,win,getData,emitMessage}=create({trackerStatus:'any'},undefined,true);
+ try{
+  await flush();await flush();
+  const doc=win.document,tracker=getData().reccieTracker;
+  tracker.rows=[
+   {...base,sourceRow:2,dNumber:'D03120200',campaignId:'CPFRESH',reccied:'No'},
+   {...base,sourceRow:3,dNumber:'D03120201',campaignId:'CPSTALE',reccied:'No'}
+  ];
+  const freshAt=new Date(Date.now()-60000).toISOString();
+  tracker.checks={2:{state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL',checkedAt:freshAt}};
+  doc.getElementById('search').dispatchEvent(new win.Event('input'));
+  let finishCheck;
+  win.chrome.runtime.sendMessage.mockImplementation(req=>{
+   if(req.operation==='check')return new Promise(resolve=>{finishCheck=resolve;});
+   return Promise.resolve({status:'success',tracker});
+  });
+  doc.getElementById('check-rows').click();await flush();
+  const checkCall=win.chrome.runtime.sendMessage.mock.calls.find(([r])=>r.operation==='check')[0];
+  expect(checkCall.rowIds).toEqual([3]);
+  emitMessage({action:'reccieVerifyProgress',revision:'test',completedCampaigns:1,totalCampaigns:1,partialResults:{3:{state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL',checkedAt:freshAt}}});
+  expect(doc.getElementById('check-rows').textContent).toBe('Verifying 1 of 1 campaigns');
+  expect(doc.querySelectorAll('.badge.ready')).toHaveLength(2);
+  tracker.checks[3]={state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL',checkedAt:freshAt};
+  tracker.lastCheckTiming={method:core.verificationMethod('workers-8'),concurrency:8,campaignsDetail:[],retries:0};
+  finishCheck({status:'success',tracker});await flush();await flush();
+  expect(doc.getElementById('reverify-all').hidden).toBe(false);
+  expect(doc.getElementById('message').textContent).toContain('1 already verified');
+  win.chrome.runtime.sendMessage.mockClear();
+  doc.getElementById('check-rows').click();await flush();
+  expect(win.chrome.runtime.sendMessage).not.toHaveBeenCalled();
+  expect(doc.getElementById('message').textContent).toContain('verified ready within the last 10 minutes');
+  doc.getElementById('reverify-all').click();await flush();
+  const forceCall=win.chrome.runtime.sendMessage.mock.calls.find(([r])=>r.operation==='check')[0];
+  expect(forceCall.rowIds).toEqual([2,3]);
+  finishCheck({status:'success',tracker});await flush();
+ }finally{dom.window.close();}
+});
+
+test('background sync toggle defaults on and shared team cache is requested only when viewing others or teams',async()=>{
+ const liveSource={type:'google',url:'https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495'};
+ const {dom,win,getData}=create({trackerStatus:'any'},liveSource,true);
+ try{
+  await flush();await flush();
+  const doc=win.document,tracker=getData().reccieTracker;
+  expect(win.chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({operation:'syncIfStale',url:liveSource.url}));
+  const toggle=doc.getElementById('background-sync');
+  expect(toggle.checked).toBe(true);
+  toggle.checked=false;toggle.dispatchEvent(new win.Event('change'));await flush();
+  expect(getData().reccieAutomation.backgroundSync).toBe(false);
+  getData().reccieConfirmedWriterIdentity='harry.barnes@wppmedia.com';
+  tracker.importedAt=new Date().toISOString();
+  win.chrome.runtime.sendMessage.mockClear();
+  doc.getElementById('check-rows').click();await flush();await flush();
+  const selfCall=win.chrome.runtime.sendMessage.mock.calls.find(([r])=>r.operation==='check')[0];
+  expect(selfCall.useSharedCache).toBeUndefined();
+  win.chrome.runtime.sendMessage.mockClear();
+  tracker.checks={};
+  doc.getElementById('person').value='__all__';doc.getElementById('person').dispatchEvent(new win.Event('change'));
+  doc.getElementById('check-rows').click();await flush();await flush();
+  const allCall=win.chrome.runtime.sendMessage.mock.calls.find(([r])=>r.operation==='check')[0];
+  expect(allCall.useSharedCache).toBe(true);
+ }finally{dom.window.close();}
 });

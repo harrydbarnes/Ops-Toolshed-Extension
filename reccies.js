@@ -2,8 +2,9 @@
     'use strict';
     const core = window.reccieCore, $ = id => document.getElementById(id);
     const SHEET_AUTO_SYNC_STALE_MS = 5 * 60 * 1000;
+    const FRESH_READY_MS = 10 * 60 * 1000;
     let tracker = null, busy = false, verifying = false, cancelRequested = false, limit = 40, latestTiming = null, mode = 'main', mainMonth = '';
-    let openingCampaigns = false;
+    let openingCampaigns = false, hasFreshReadySkipped = false;
     let pendingTrackerSave = false, postVerifyBannerVisible = false, multiSelectMode = false;
     const selectedSourceRows = new Set();
     const exitMultiSelect = () => { multiSelectMode = false; selectedSourceRows.clear(); };
@@ -308,9 +309,12 @@
         }
         if (batches.length) {
             const matchMs = batches.flatMap(b => b.campaignsDetail || []).reduce((sum, c) => sum + (c.extractAndMatchMs || 0), 0);
+            const sharedHits = batches.reduce((sum, b) => sum + (b.sharedCacheHits || 0), 0);
             const storageMs = batches.reduce((sum, b) => sum + (b.storageMs || 0), 0);
             const autoMs = batches.reduce((sum, b) => sum + (b.automaticUpdatesMs || 0), 0);
-            overviewLines.push(`- Local processing: matching ${matchMs} ms, storage ${storageMs} ms, automatic saves ${autoMs} ms.`);
+            const sharedNote = sharedHits ? `, ${sharedHits} shared cache hits` : '';
+            const deltaNote = enriched?.skippedFreshCampaigns ? `, ${enriched.skippedFreshCampaigns} skipped (already ready)` : '';
+            overviewLines.push(`- Local processing: matching ${matchMs} ms, storage ${storageMs} ms, automatic saves ${autoMs} ms${sharedNote}${deltaNote}.`);
         }
         if (writerOperations.length) {
             const failedWrites = writerOperations.filter(op => op.outcome === 'error').length;
@@ -350,7 +354,7 @@
     function setBusy(value) {
         busy = value;
         $('open-all-campaigns').disabled = value || openingCampaigns;
-        ['refresh-sheet', 'csv-file', 'report-month', 'sheet-url', 'forget-report', 'assignment', 'person', 'search', 'show-by', 'tracker-status', 'show-progress-bars', 'post-verify-mark', 'post-verify-dismiss', 'retry-failed-rows', 'toggle-multi-select', 'select-ready-rows', 'multi-select-clear', 'multi-select-note'].forEach(id => { if ($(id)) $(id).disabled = value; });
+        ['refresh-sheet', 'csv-file', 'report-month', 'sheet-url', 'forget-report', 'assignment', 'person', 'search', 'show-by', 'tracker-status', 'show-progress-bars', 'background-sync', 'post-verify-mark', 'post-verify-dismiss', 'retry-failed-rows', 'reverify-all', 'toggle-multi-select', 'select-ready-rows', 'multi-select-clear', 'multi-select-note'].forEach(id => { if ($(id)) $(id).disabled = value; });
         if ($('multi-select-mark')) $('multi-select-mark').disabled = value || selectedSourceRows.size > 100;
         document.querySelectorAll('[name=mode]').forEach(input => { input.disabled = value; });
         if ($('refresh-tracker')) $('refresh-tracker').disabled = value;
@@ -542,6 +546,10 @@
                 $('retry-failed-rows').textContent = `Retry failed (${failedRows.length})`;
             }
         }
+        if ($('reverify-all')) {
+            const hasFresh = hasFreshReadySkipped && shown.some(r => !r.issue && tracker?.checks?.[r.sourceRow]?.state === 'ready');
+            $('reverify-all').hidden = verifying || observed() || !hasFresh;
+        }
         const hasEligible = canWrite && eligibleSet.size > 0;
         if (!hasEligible && multiSelectMode) exitMultiSelect();
         if ($('multi-select-controls')) {
@@ -654,7 +662,8 @@
             card.append(statuses);
             if (row.comments) card.append(text('p', row.comments, 'comment'));
             const bottom = text('div', '', 'card-bottom');
-            bottom.append(highlighted('span', `${row.campaignId} · ${row.month}\nChecked: ${dateLabel(result?.checkedAt)}`));
+            const sourceTag = result?.sharedCacheHit ? ' · Shared check' : result?.passive ? ' · Auto-synced' : '';
+            bottom.append(highlighted('span', `${row.campaignId} · ${row.month}\nChecked: ${dateLabel(result?.checkedAt)}${sourceTag}`));
             const url = core.campaignUrl(row);
             if (url) { const link = text('a', 'Open in Prisma ↗'); link.href = url; link.target = '_blank'; link.rel = 'noopener noreferrer'; bottom.append(link); }
             const mark=manualWrites?.button([row],false);if(mark)bottom.append(mark); const note=manualWrites?.noteButton([row],false);if(note)bottom.append(note);
@@ -725,7 +734,7 @@
             await send(operation, { ...args, month: $('report-month').value });
             await chrome.storage.local.set({reccieMonthConfirmed:true});
             $('first-use-guide').hidden = true;
-            showTiming(null);
+            showTiming(null); hasFreshReadySkipped = false;
             people(); render(); setDisclosureOpen($('source-details'), false);
             message(observed() ? 'Visited-campaign discovery finished. Review the coverage and results below.' : '');
             if (observed()) showTiming(tracker.lastCheckTiming);
@@ -824,19 +833,46 @@
     $('report-month').addEventListener('change', () => { render(); if (tracker && tracker.month !== $('report-month').value) message('Read or import the report again to use this month.'); });
     $('forget-report').addEventListener('click', async () => {
         setBusy(true);
-        try { await send('clear'); postVerifyBannerVisible = false; exitMultiSelect(); showTiming(null); people(); $('sheet-url').value = ''; render(); setDisclosureOpen($('source-details'), true); message('Local tracker data forgotten.'); }
+        try { await send('clear'); postVerifyBannerVisible = false; hasFreshReadySkipped = false; exitMultiSelect(); showTiming(null); people(); $('sheet-url').value = ''; render(); setDisclosureOpen($('source-details'), true); message('Local tracker data forgotten.'); }
         catch (error) { message(error.message, true); }
         finally { setBusy(false); }
     });
-    async function verifyRows(methodId, explicitRows) {
+    async function isViewingOthers() {
+        if (observed() || tracker?.source?.type !== 'google') return false;
+        const assignment = $('assignment')?.value;
+        const person = $('person')?.value?.trim().toLowerCase() || '';
+        if (!person) return false;
+        if (assignment === 'group' || person === '__all__') return true;
+        try {
+            const { reccieConfirmedWriterIdentity: email = '' } = await chrome.storage.local.get('reccieConfirmedWriterIdentity');
+            if (!email) return false;
+            const lowerEmail = email.trim().toLowerCase();
+            const match = /^([a-z-]+)\.([a-z-]+)@/i.exec(lowerEmail);
+            const selfNames = new Set([lowerEmail]);
+            if (match) {
+                selfNames.add(`${match[1]} ${match[2]}`.toLowerCase());
+                selfNames.add(match[1].toLowerCase());
+            }
+            return !selfNames.has(person);
+        } catch (_) { return false; }
+    }
+    async function verifyRows(methodId, explicitRows, options = {}) {
         if (busy || verifying || $('check-rows').disabled) return;
         verifying = true;
         cancelRequested = false;
+        hasFreshReadySkipped = false;
+        if ($('reverify-all')) $('reverify-all').hidden = true;
         setBusy(true);
         hideVerificationTooltip();
         hideStatusTooltip();
         const clickStarted = performance.now();
         const sheetSync = { attempted: false, skippedReason: null, ok: null, durationMs: 0, error: null };
+        function syncReverifyAll() {
+            if ($('reverify-all')) {
+                const hasFresh = hasFreshReadySkipped && shownRows().some(r => !r.issue && tracker?.checks?.[r.sourceRow]?.state === 'ready');
+                $('reverify-all').hidden = verifying || observed() || !hasFresh;
+            }
+        }
         function resetVerifyButton() {
             verifying = false;
             cancelRequested = false;
@@ -847,6 +883,7 @@
                 $('stop-verify').hidden = true;
                 $('stop-verify').disabled = true;
             }
+            syncReverifyAll();
         }
         try {
             const key = core.trackerKey(mode, $('report-month').value);
@@ -903,12 +940,47 @@
             message('The saved report is up to date. No rows currently match these filters. Clear filters to see your assignments.');
             return;
         }
+        let rowsToVerify = selected, skippedFreshCount = 0, skippedFreshCampaigns = 0;
+        if (!options?.forceAll && !explicitRows && !methodId) {
+            const nowMs = Date.now();
+            const campaignMap = new Map();
+            selected.forEach(row => {
+                const k = `${row.campaignId}/${row.month}`;
+                if (!campaignMap.has(k)) campaignMap.set(k, []);
+                campaignMap.get(k).push(row);
+            });
+            const remaining = [];
+            for (const group of campaignMap.values()) {
+                const allFreshReady = group.every(row => {
+                    if (row.issue) return false;
+                    const check = tracker?.checks?.[row.sourceRow];
+                    const age = nowMs - Date.parse(check?.checkedAt || '');
+                    return check?.state === 'ready' && Number.isFinite(age) && age >= 0 && age < FRESH_READY_MS;
+                });
+                if (allFreshReady) {
+                    skippedFreshCampaigns++;
+                    skippedFreshCount += group.length;
+                } else {
+                    remaining.push(...group);
+                }
+            }
+            rowsToVerify = remaining;
+            if (skippedFreshCount > 0) hasFreshReadySkipped = true;
+            if (!rowsToVerify.length) {
+                resetVerifyButton();
+                setBusy(false);
+                renderContent();
+                message(`All ${counted(skippedFreshCampaigns, 'campaign')} verified ready within the last 10 minutes.`);
+                return;
+            }
+        }
+        const useSharedCache = !options?.forceAll && await isViewingOthers();
         const method = core.verificationMethod(methodId);
         const revision = tracker?.revision;
-        const selectedCount = rowCount(selected);
+        const selectedCount = rowCount(rowsToVerify);
         const batches = [];
         const groups = new Map();
-        selected.forEach(row=>{const key=`${row.campaignId}/${row.month}`;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row.sourceRow);});
+        rowsToVerify.forEach(row=>{const key=`${row.campaignId}/${row.month}`;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row.sourceRow);});
         let batch=[],campaigns=0;
         function finishBatch(){if(!batch.length)return;batches.push(batch);batch=[];campaigns=0;}
         for (const ids of groups.values()) {
@@ -923,8 +995,8 @@
         const timing = { diagnosticsVersion:2, extensionVersion:chrome.runtime.getManifest?.()?.version, build:window.buildInfo,
             chromeMajor:navigator.userAgent.match(/\bChrome\/(\d+)/)?.[1], method, methodConfirmed: false, selection: { mode, source: tracker?.source?.type, trackerRevision: revision, reportMonth: tracker?.month,
             person: $('person').value, assignment: $('assignment').value, showBy: $('show-by').value, trackerStatus: $('tracker-status').value, statuses: selectedStatuses(), noteFilter: selectedNoteFilter(), search: $('search').value,
-            rowIds: selected.map(row => row.sourceRow).sort((a,b) => a-b) },
-            startedAt: new Date().toISOString(), sheetSync, selectedRows: selected.length,
+            rowIds: rowsToVerify.map(row => row.sourceRow).sort((a,b) => a-b) },
+            startedAt: new Date().toISOString(), sheetSync, selectedRows: rowsToVerify.length, ...(skippedFreshCampaigns ? { skippedFreshCampaigns, skippedFreshRows: skippedFreshCount } : {}),
             plannedBatches: batches.length, completedBatches: 0, totalMs: 0, totalWithSheetSyncMs: 0, requests: 0,
             concurrency: method.concurrency, cacheHits: 0, retries: 0, outcome: 'running', batches: [], batchRoundTrips:[], trackerUpdates: [] };
         showTiming(null);
@@ -943,7 +1015,7 @@
                 const sentAt = performance.now();
                 const batchTiming = {batch:i+1, rows:batches[i].length};
                 timing.batchRoundTrips.push(batchTiming);
-                try { await send('check', {revision:tracker.revision, rowIds:batches[i], method:method.id}); }
+                try { await send('check', {revision:tracker.revision, rowIds:batches[i], method:method.id, ...(useSharedCache ? {useSharedCache:true} : {})}); }
                 finally { batchTiming.messageMs = Math.round(performance.now() - sentAt); }
                 const renderStarted = performance.now();
                 render();
@@ -977,7 +1049,7 @@
                 const failed = timing.batches.flatMap(item => item.campaignsDetail).filter(item => item.outcome === 'error').length;
                 timing.failedCampaigns = failed;
                 const duration = `${((performance.now() - started) / 1000).toFixed(1)}s`;
-                const checkedSummary = `${selectedCount} checked`;
+                const checkedSummary = `${selectedCount} checked${skippedFreshCount ? ` · ${skippedFreshCount} already verified` : ''}`;
                 const updatesSummary = timing.trackerUpdates.length && automaticSaved ? ` · ${automaticSaved} marked Yes` : '';
                 const failSummary = failed ? ` · ${failed} failed` : '';
                 const saveError = automaticError ? ` Automatic update failed: ${automaticError}` : '';
@@ -1108,7 +1180,7 @@
             restorePreferences(stored[storageKey('preferences')]);
             people(stored[storageKey('preferences')]?.person);
             $('sheet-url').value=tracker?.source?.url || mainSource;
-            limit=40; postVerifyBannerVisible = false; exitMultiSelect(); showTiming(stored[storageKey('timing')]?.revision === tracker?.revision ? stored[storageKey('timing')]?.report : tracker?.lastCheckTiming);
+            limit=40; postVerifyBannerVisible = false; hasFreshReadySkipped = false; exitMultiSelect(); showTiming(stored[storageKey('timing')]?.revision === tracker?.revision ? stored[storageKey('timing')]?.report : tracker?.lastCheckTiming);
             render(); message('');
         } catch(error) { tracker=null; showTiming(null); render(); message(error.message,true); }
         finally { setBusy(false); }
@@ -1120,6 +1192,18 @@
         finally {setBusy(false);}
     });
     $('check-rows').addEventListener('click', () => verifyRows());
+    $('reverify-all')?.addEventListener('click', () => verifyRows(undefined, null, { forceAll: true }));
+    chrome.runtime?.onMessage?.addListener?.(msg => {
+        if (msg?.action !== 'reccieVerifyProgress' || !verifying || !tracker || msg.revision !== tracker.revision) return;
+        if (msg.partialResults && typeof msg.partialResults === 'object') {
+            tracker.checks = { ...(tracker.checks || {}), ...msg.partialResults };
+            renderContent();
+        }
+        if (Number.isInteger(msg.completedCampaigns) && Number.isInteger(msg.totalCampaigns)) {
+            const label = $('check-rows')?.querySelector('span:last-child');
+            if (label) label.textContent = `Verifying ${msg.completedCampaigns} of ${msg.totalCampaigns} campaigns`;
+        }
+    });
     $('stop-verify')?.addEventListener('click', () => {
         if (!verifying || cancelRequested) return;
         cancelRequested = true;
@@ -1129,7 +1213,7 @@
     });
     $('retry-failed-rows')?.addEventListener('click', () => {
         const failed = shownRows().filter(r => !r.issue && tracker?.checks?.[r.sourceRow]?.state === 'error');
-        if (failed.length) void verifyRows(undefined, failed);
+        if (failed.length) void verifyRows(undefined, failed, { forceAll: true });
     });
     $('post-verify-mark')?.addEventListener('click', () => manualWrites?.markYes(readyToMarkRows().slice(0, 100)));
     $('post-verify-dismiss')?.addEventListener('click', () => { postVerifyBannerVisible = false; renderContent(); });
@@ -1206,7 +1290,13 @@
             }, 300);
         }, 3000);
     }
-    for(const [id,key] of [['auto-mark-tracker','autoMark'],['verify-after-financial','afterFinancial'],['auto-clear-comments','clearCommentsOnMarkYes'],['auto-cover','autoCover'],['auto-cover-assign','assignCover']]){
+    function syncAutomationInputs(value = {}) {
+        for (const [id, key] of [['auto-mark-tracker','autoMark'],['verify-after-financial','afterFinancial'],['auto-clear-comments','clearCommentsOnMarkYes'],['auto-cover','autoCover'],['auto-cover-assign','assignCover']]) {
+            if ($(id)) $(id).checked = value?.[key] === true;
+        }
+        if ($('background-sync')) $('background-sync').checked = value?.backgroundSync !== false;
+    }
+    for(const [id,key] of [['auto-mark-tracker','autoMark'],['verify-after-financial','afterFinancial'],['auto-clear-comments','clearCommentsOnMarkYes'],['auto-cover','autoCover'],['auto-cover-assign','assignCover'],['background-sync','backgroundSync']]){
         $(id).addEventListener('change',async()=>{
             const enabled=$(id).checked;$(id).disabled=true;
             updateModeBadge();
@@ -1333,11 +1423,11 @@
         else if (changes.reccieFinancialJobs && isQueueNotice(currentAutomationResult) && wasQueued !== hasQueuedJob(currentAutomationResult)) {
             showAutomationResult(currentAutomationResult);
         }
-        if(changes.reccieAutomation){const value=changes.reccieAutomation.newValue||{};for(const [id,key]of [['auto-mark-tracker','autoMark'],['verify-after-financial','afterFinancial'],['auto-clear-comments','clearCommentsOnMarkYes'],['auto-cover','autoCover'],['auto-cover-assign','assignCover']])$(id).checked=value[key]===true;updateModeBadge();}
+        if(changes.reccieAutomation){syncAutomationInputs(changes.reccieAutomation.newValue||{});updateModeBadge();}
         const key=core.trackerKey(mode,$('report-month').value);
         if(changes[key]?.newValue?.month===$('report-month').value&&!busy){tracker=changes[key].newValue;people();render();}
     });
-    chrome.storage.local.get('reccieAutomation').then(data=>{ $('auto-mark-tracker').checked=data.reccieAutomation?.autoMark===true;$('verify-after-financial').checked=data.reccieAutomation?.afterFinancial===true;$('auto-cover').checked=data.reccieAutomation?.autoCover===true;$('auto-cover-assign').checked=data.reccieAutomation?.assignCover===true;$('auto-clear-comments').checked=data.reccieAutomation?.clearCommentsOnMarkYes===true;updateModeBadge(); }).catch(()=>{});
+    chrome.storage.local.get('reccieAutomation').then(data=>{ syncAutomationInputs(data.reccieAutomation||{});updateModeBadge(); }).catch(()=>{});
     $('debug-workers').addEventListener('input', () => { $('debug-worker-count').value = $('debug-workers').value; });
     $('debug-run').addEventListener('click', () => verifyRows(`workers-${$('debug-workers').value}`));
     document.addEventListener('reccies-ui-change', () => render());
@@ -1353,7 +1443,7 @@
     (async () => {
         try {
             const stored = await chrome.storage.local.get(['reccieTracker','recciePreferences','reccieLastRunTiming','reccieProgressBarsEnabled','reccieMonthConfirmed','reccieViewMode','reccieAutomation','reccieSetupTipMonth']);
-            if(stored.reccieAutomation){$('auto-mark-tracker').checked=stored.reccieAutomation.autoMark===true;$('verify-after-financial').checked=stored.reccieAutomation.afterFinancial===true;$('auto-cover').checked=stored.reccieAutomation.autoCover===true;$('auto-cover-assign').checked=stored.reccieAutomation.assignCover===true;$('auto-clear-comments').checked=stored.reccieAutomation.clearCommentsOnMarkYes===true;}
+            syncAutomationInputs(stored.reccieAutomation || {});
             tracker = stored.reccieTracker || null;
             $('show-progress-bars').checked = stored.reccieProgressBarsEnabled !== false;
 
@@ -1389,6 +1479,12 @@
                 if ($('tracker-status').value !== 'any' && selectedStatuses().length) message('Your filters now match both the tracker status and a selected Prisma status. Clear filters to see everything.');
             }
             if (tracker && stored.reccieLastRunTiming?.revision === tracker.revision) showTiming(stored.reccieLastRunTiming.report);
+            if (tracker?.source?.type === 'google' && tracker.source.url && stored.reccieAutomation?.backgroundSync !== false) {
+                const age = Date.now() - Date.parse(tracker.importedAt || '');
+                if (!Number.isFinite(age) || age > 60000) {
+                    chrome.runtime?.sendMessage?.({ action: 'reccies', operation: 'syncIfStale', url: tracker.source.url, month: $('report-month').value, ...(mode !== 'main' ? { mode } : {}) })?.catch?.(() => {});
+                }
+            }
         } catch (error) { message(error.message, true); }
     })();
     window.setInterval(renderProgressBars, 60000);

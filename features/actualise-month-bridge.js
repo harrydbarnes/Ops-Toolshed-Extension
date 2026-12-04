@@ -3,6 +3,8 @@
 
     const SOURCE = 'ops-toolshed-actualise-month-bridge';
     const EVENT_TYPE = 'ops-toolshed-actualise-month-data';
+    const RECCIE_RECORDS_EVENT_TYPE = 'ops-toolshed-actualise-reccie-records';
+    const NUMERIC_CAMPAIGN_PATTERN = /\/campaign\/(\d+)\/queryservice\//i;
     const REQUEST_TYPE = 'ops-toolshed-actualise-month-request-latest';
     const EXPORT_CAPTURE_START = 'ops-toolshed-actualise-export-capture-start';
     const EXPORT_CAPTURE_STOP = 'ops-toolshed-actualise-export-capture-stop';
@@ -150,7 +152,29 @@
         return rows;
     }
 
-    function publishEvidence(requestMonth, responseText) {
+    function getReccieRecords(payload) {
+        const rows = [];
+        const visitNodes = nodes => {
+            for (const node of nodes || []) {
+                const fields = Object.fromEntries((node.fields || []).map(field => [field.id, field.value]));
+                if (fields.buySerialNumber) {
+                    rows.push({
+                        buySerialNumber: String(fields.buySerialNumber),
+                        month: fields.month != null ? String(fields.month) : '',
+                        okToPay: fields.okToPay != null ? String(fields.okToPay) : '',
+                        buyStatus: fields.buyStatus != null ? String(fields.buyStatus) : '',
+                        placementNumber: fields.placementNumber != null ? String(fields.placementNumber) : ''
+                    });
+                }
+                if (Array.isArray(node.nodes)) visitNodes(node.nodes);
+            }
+        };
+
+        visitNodes(payload?.nodes);
+        return rows;
+    }
+
+    function publishEvidence(requestMonth, responseText, requestUrl) {
         if (!isBridgeActive()) return;
 
         let payload;
@@ -160,10 +184,11 @@
             return;
         }
 
+        const campaignId = getCampaignId();
         const responseMonths = getResponseMonthValues(payload);
         latestEvidence = {
             observedAt: Date.now(),
-            campaignId: getCampaignId(),
+            campaignId,
             requestMonth,
             responseMonths,
             rowCount: Number.isFinite(Number(payload?.total)) ? Number(payload.total) : null,
@@ -174,6 +199,24 @@
             type: EVENT_TYPE,
             detail: latestEvidence
         }, window.location.origin);
+
+        const total = Number(payload?.total);
+        if (/^CP[A-Z0-9]{3,20}$/.test(campaignId) && payload?.status === 0 && Array.isArray(payload.nodes) &&
+            (payload.nodes.length > 0 || total === 0)) {
+            const numericMatch = NUMERIC_CAMPAIGN_PATTERN.exec(String(requestUrl || ''));
+            window.postMessage({
+                source: SOURCE,
+                type: RECCIE_RECORDS_EVENT_TYPE,
+                detail: {
+                    observedAt: Date.now(),
+                    campaignId,
+                    numericCampaignId: numericMatch ? numericMatch[1] : '',
+                    requestMonth,
+                    total: Number.isFinite(total) ? total : 0,
+                    records: getReccieRecords(payload)
+                }
+            }, window.location.origin);
+        }
     }
 
     function readBlobText(blob) {
@@ -376,7 +419,7 @@
                 if (!requestMonth) return originalSend.call(this, body);
                 this.addEventListener('load', () => {
                     if (this.status >= 200 && this.status < 300) {
-                        publishEvidence(requestMonth, getXhrResponseText(this));
+                        publishEvidence(requestMonth, getXhrResponseText(this), state.url);
                     }
                 }, { once: true });
             }
@@ -433,7 +476,7 @@
                 const responseClone = response?.clone?.();
                 if (responseClone?.text) {
                     Promise.resolve(responseClone.text())
-                        .then(responseText => publishEvidence(requestMonth, responseText))
+                        .then(responseText => publishEvidence(requestMonth, responseText, url))
                         .catch(() => {});
                 }
                 return response;

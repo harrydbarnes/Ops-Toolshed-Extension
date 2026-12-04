@@ -1,7 +1,7 @@
 import { approversData } from '../approvers-data.js';
 import { observeFinancePending } from './finance-timing.js';
 import { handleSocialCheck } from './social-campaign-check.js';
-import { handleReccies, openReccies, prepareReccies, scheduleFinancialVerification } from './reccies.js';
+import { handleReccies, handlePassiveActualise, openReccies, prepareReccies, scheduleFinancialVerification } from './reccies.js';
 import {
     clearDiagnosticEvents,
     disableDiagnostics,
@@ -545,6 +545,7 @@ export const messageHandlers = {
     },
     socialCampaignCheck: handleSocialCheck,
     reccies: handleReccies,
+    recciePassiveActualise: handlePassiveActualise,
     reccieFinancialUpdate: scheduleFinancialVerification,
     openReccies,
     prepareReccies,

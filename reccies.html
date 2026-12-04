@@ -91,13 +91,17 @@
             </div>
             <div class="automation-card">
                 <label for="verify-after-financial"><input id="verify-after-financial" type="checkbox"> Check reconciliations after Prisma updates</label>
-                <p class="hint">Checks 20 seconds after confirming in Actualise. If needed, retries 60 seconds later and once more after 3 minutes. Keep Chrome open and Prisma signed in.</p>
+                <p class="hint">Checks immediately when Prisma reloads after confirming (or within 6 seconds if closed). Retries at 15s and 45s if needed. Keep Chrome open and Prisma signed in.</p>
             </div>
             <div class="automation-card automation-card-sub">
                 <label for="auto-cover"><input id="auto-cover" type="checkbox"> Mark Yes when I cover someone else’s recs</label>
                 <p class="hint">Requires Automatic Updates and checks after Prisma updates. Only applies to placements you change and confirm in Actualise, including when viewing All. Verify alone won’t claim another person’s work.</p>
                 <label for="auto-cover-assign"><input id="auto-cover-assign" type="checkbox"> Also change Ops Assigned to me</label>
                 <p class="hint">Only applies when cover is enabled. If your name cannot be verified, review the row manually.</p>
+            </div>
+            <div class="automation-card">
+                <label for="background-sync"><input id="background-sync" type="checkbox" checked> Keep Reccies synced in background</label>
+                <p class="hint">Checks the Google Sheet every few minutes for teammate updates and quietly pre-checks your outstanding campaigns while Prisma is open.</p>
             </div>
             <p id="automation-status" class="hint automation-status" role="status"></p>
         </div>
@@ -153,6 +157,7 @@
         <button id="retry-failed-rows" type="button">Retry failed</button>
     </div>
     <p id="message" role="status" aria-live="polite"></p>
+    <button id="reverify-all" type="button" class="reverify-all-btn" hidden>Re-verify all</button>
     <p id="reccie-results-asof" class="reccie-asof" hidden></p>
     <button id="refresh-tracker" type="button" class="refresh-tracker-inline" hidden>Refresh</button>
     <div id="reccie-results-actions" class="reccie-results-actions">

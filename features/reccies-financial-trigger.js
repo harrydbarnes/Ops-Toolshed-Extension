@@ -59,6 +59,12 @@
     }
     document.addEventListener('click',handleAction,true);
     document.addEventListener('keydown',handleAction,true);
+    window.addEventListener('message',event=>{
+        if(event.source!==window||event.origin!==window.location.origin||!active())return;
+        if(event.data?.source!=='ops-toolshed-actualise-month-bridge'||event.data?.type!=='ops-toolshed-actualise-reccie-records')return;
+        const detail=event.data.detail;if(!detail||typeof detail!=='object')return;
+        chrome.runtime?.sendMessage?.({action:'recciePassiveActualise',...detail}).catch(()=>{});
+    });
     window.opsToolshedExtensionState?.subscribe?.(enabled=>{if(!enabled){observer?.disconnect();candidates.clear();changes.clear();if(scanTimer!==null)clearTimeout(scanTimer);scanTimer=null;}});
     window.addEventListener('hashchange',()=>{observer?.disconnect();});
 })();

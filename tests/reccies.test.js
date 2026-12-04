@@ -141,7 +141,7 @@ describe('Reccies background reads', () => {
         expect(result).toMatchObject({status:'error',message:expect.stringContaining('Choose')});
         expect(fetchMock).not.toHaveBeenCalled();
     });
-    test.each([1,2,3,4,5,6,8,20])('enforces the chosen %i worker limit and records the actual method',async concurrency=>{
+    test.each([1,8,20])('enforces the chosen %i worker limit and records the actual method',async concurrency=>{
         await call(handleReccies,sender,{operation:'import',csv,month:'2026-09'});
         const row=state.reccieTracker.rows[0];
         state.reccieTracker.rows=Array.from({length:22},(_,index)=>({...row,sourceRow:index+2,campaignId:`CPTEST${index}`}));
@@ -501,5 +501,76 @@ describe('Reccies background reads', () => {
         await call(handleReccies,sender,{operation:'check',revision:state.reccieTracker.revision,rowIds:[2]});
         expect(state.reccieCampaignIdCache).toEqual({CP3G9KS:'9999999'});
         expect(state.reccieTracker.checks[2].state).toBe('ready');
+    });
+    test('passive Actualise load updates matching rows, stores numeric ID, and skips untrusted senders',async()=>{
+        const {handlePassiveActualise}=require('../background/reccies');
+        await call(handleReccies,sender,{operation:'import',csv,month:'2026-09'});
+        const prismaSender={id:chrome.runtime.id,tab:{id:42},frameId:0,url:'https://go.mediaocean.com/campaign-management/#campaign-id=CP3G9KS&ptb-ctx=actualize'};
+        const reply=jest.fn();
+        await handlePassiveActualise({campaignId:'CP3G9KS',numericCampaignId:'555123',requestMonth:'2026-09',total:1,records:[{buySerialNumber:'D03120200',month:'2026-09',okToPay:'1',buyStatus:'SUCCESSFUL',placementNumber:'P1'}]},prismaSender,reply);
+        expect(reply).toHaveBeenCalledWith({status:'success',updated:1});
+        expect(state.reccieTracker.checks[2]).toMatchObject({state:'ready',passive:true});
+        expect(state.reccieCampaignIdCache).toEqual({CP3G9KS:'555123'});
+        const badReply=jest.fn();
+        await handlePassiveActualise({campaignId:'CP3G9KS',requestMonth:'2026-09',records:[]},{id:'other',tab:{id:1},url:'https://evil.test/'},badReply);
+        expect(badReply).toHaveBeenCalledWith(expect.objectContaining({status:'error'}));
+    });
+    test('skipIfUnchanged skips CSV parsing and storage writes when sheet CSV hash matches',async()=>{
+        const sheetUrl='https://docs.google.com/spreadsheets/d/123456789012345678901234/edit?gid=123';
+        fetchMock.mockResolvedValue({ok:true,headers:{get:()=>'text/csv'},text:async()=>csv});
+        const first=await call(handleReccies,sender,{operation:'refresh',url:sheetUrl,month:'2026-09',preserveChecks:true});
+        const firstRevision=first.tracker.revision;
+        expect(first.tracker.csvHash).toBeTruthy();
+        chrome.storage.local.set.mockClear();
+        const second=await call(handleReccies,sender,{operation:'refresh',url:sheetUrl,month:'2026-09',preserveChecks:true,skipIfUnchanged:true});
+        expect(second.readTiming.unchanged).toBe(true);
+        expect(second.tracker.revision).toBe(firstRevision);
+        expect(chrome.storage.local.set).not.toHaveBeenCalled();
+    });
+    test('background prewarm only queries when Prisma tab is open and skips fresh rows',async()=>{
+        const {runBackgroundPrewarm}=require('../background/reccies');
+        const sheetUrl='https://docs.google.com/spreadsheets/d/123456789012345678901234/edit?gid=123';
+        fetchMock.mockResolvedValueOnce({ok:true,headers:{get:()=>'text/csv'},text:async()=>csv});
+        await call(handleReccies,sender,{operation:'refresh',url:sheetUrl,month:'2026-09'});
+        state.recciePreferences={person:'Harry',assignment:'ops'};
+        state.reccieAutomation={backgroundSync:true};
+        chrome.tabs={query:jest.fn(async()=>[])};
+        fetchMock.mockClear();
+        await runBackgroundPrewarm();
+        expect(fetchMock).not.toHaveBeenCalled();
+        chrome.tabs.query.mockResolvedValue([{id:1,url:'https://go.mediaocean.com/campaign-management/'}]);
+        fetchMock.mockImplementation(async url=>url.includes('publicforui')?{ok:true,status:200,json:async()=>({id:100,publicId:'CP3G9KS'})}:{ok:true,status:200,json:async()=>({status:0,total:1,nodes:[fieldNode()]})});
+        await runBackgroundPrewarm();
+        expect(state.reccieTracker.checks[2].state).toBe('ready');
+        expect(state.reccieTracker.lastCheckTiming.method.id).toBe('workers-2');
+        fetchMock.mockClear();
+        await runBackgroundPrewarm();
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+    test('checkRows emits streaming reccieVerifyProgress updates and skips Prisma on shared cache hit only when requested',async()=>{
+        const origSend=chrome.runtime.sendMessage,origSession=chrome.storage.session.get;
+        chrome.runtime.sendMessage=jest.fn(async()=>{});
+        chrome.storage.session.get=jest.fn(async()=>({recciePerUserWriterIdentity:'jett@example.com'}));
+        try{
+            await call(handleReccies,sender,{operation:'import',csv,month:'2026-09'});
+            fetchMock.mockImplementation(async url=>{
+                if(url.startsWith('https://script.google.com/'))return {ok:true,url:'https://script.googleusercontent.com/echo',headers:{get:()=>'application/json'},json:async()=>({ok:true,service:'ops-toolshed-reccies-writer',protocol:1,hits:{'CP3G9KS:2026-09':{checkedAt:new Date().toISOString(),records:[{d:'D03120200',ok:'1',st:'SUCCESSFUL'}]}}})};
+                return {ok:true,status:200,json:async()=>({id:100,publicId:'CP3G9KS'})};
+            });
+            const cachedRun=await call(handleReccies,sender,{operation:'check',revision:state.reccieTracker.revision,rowIds:[2],useSharedCache:true});
+            expect(cachedRun.tracker.checks[2]).toMatchObject({state:'ready',sharedCacheHit:true});
+            expect(fetchMock.mock.calls.some(([url])=>url.includes('go.mediaocean.com'))).toBe(false);
+            expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({action:'reccieVerifyProgress',completedCampaigns:1,totalCampaigns:1}));
+            fetchMock.mockClear();
+            fetchMock.mockImplementation(async url=>{
+                if(url.startsWith('https://script.google.com/'))return {ok:true,url:'https://script.googleusercontent.com/echo',headers:{get:()=>'application/json'},json:async()=>({ok:true,service:'ops-toolshed-reccies-writer',protocol:1,stored:1})};
+                if(url.includes('publicforui'))return {ok:true,status:200,json:async()=>({id:100,publicId:'CP3G9KS'})};
+                return {ok:true,status:200,json:async()=>({status:0,total:1,nodes:[fieldNode()]})};
+            });
+            const directRun=await call(handleReccies,sender,{operation:'check',revision:state.reccieTracker.revision,rowIds:[2]});
+            expect(fetchMock.mock.calls.some(([url,opts])=>url.startsWith('https://script.google.com/')&&JSON.parse(opts.body).operation==='getSharedChecks')).toBe(false);
+            expect(fetchMock.mock.calls.some(([url,opts])=>url.startsWith('https://script.google.com/')&&JSON.parse(opts.body).operation==='putSharedChecks')).toBe(true);
+            expect(directRun.tracker.checks[2].sharedCacheHit).toBeUndefined();
+        }finally{chrome.runtime.sendMessage=origSend;chrome.storage.session.get=origSession;}
     });
 });

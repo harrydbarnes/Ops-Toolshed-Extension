@@ -69,14 +69,11 @@ export async function autoMarkVerified(tracker,request,context){
         const rows=eligible.slice(offset,offset+100);let requestId;
         try{
             await assertOptIn();
-            const preview=await dispatchTrackerWrite({operation:'previewTrackerWrite',mode,month:request.month,revision:current.revision,rowIds:rows.map(r=>r.sourceRow),...(assignToMe?{assignToMe:true}:{}),...(clearComments?{clearComments:true}:{})}, {...context,automatic:true});
-            requestId=preview.write.requestId;await assertOptIn();
             const latest=(await chrome.storage.local.get([key,mode==='main'?'recciePreferences':`${key}:preferences`]));
             const latestPrefs=await assignmentPrefs(latest[mode==='main'?'recciePreferences':`${key}:preferences`],latest[key]);
             if(prefs?.writerEmail!==latestPrefs?.writerEmail)throw Error('Google account changed. Verify again.');
+            if(latest[key]?.revision!==current.revision)throw Error('The report changed before saving. Verify again.');
             if(rows.some(row=>(!cover&&!assigned(row,latestPrefs))||Date.now()-Date.parse(latest[key]?.checks?.[row.sourceRow]?.checkedAt)>=300000))throw Error('Assignment or verification freshness changed before saving. Verify again.');
-            await saveAutoReceipt(requestId,mode,request.month,{financial:!!request.financial,...(cover?{cover}:{}),remaining:eligible.slice(offset+100).map(({dNumber,campaignId,month})=>({dNumber,campaignId,month}))});
-            await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),state:'saving',message:`Saving ${rows.length} D numbers; ${eligible.length-offset-rows.length} remaining.`}});
             const beforeCommit=async()=>{
                 await assertOptIn();
                 if(prefs?.writerEmail){
@@ -84,11 +81,29 @@ export async function autoMarkVerified(tracker,request,context){
                     if(live.writerEmail!==prefs.writerEmail)throw Error('Google account changed. Verify again.');
                 }
             };
+            const remaining=eligible.slice(offset+100).map(({dNumber,campaignId,month})=>({dNumber,campaignId,month}));
+            const writeMeta={financial:!!request.financial,...(cover?{cover}:{}),remaining};
+            requestId=crypto.randomUUID();
+            await saveAutoReceipt(requestId,mode,request.month,writeMeta);
+            await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),state:'saving',message:`Saving ${rows.length} D numbers; ${eligible.length-offset-rows.length} remaining.`}});
             let result;
-            try{result=await dispatchTrackerWrite({operation:'commitTrackerWrite',mode,month:request.month,revision:current.revision,requestId},{...context,automatic:true,beforeCommit});}
-            catch(failure){
-                if(failure.code!=='TRANSPORT_UNCERTAIN')throw failure;
-                result=await dispatchTrackerWrite({operation:'trackerWriteStatus',mode,month:request.month,requestId},context);
+            try{
+                result=await dispatchTrackerWrite({operation:'autoCommitTrackerWrite',requestId,mode,month:request.month,revision:current.revision,rowIds:rows.map(r=>r.sourceRow),...(assignToMe?{assignToMe:true}:{}),...(clearComments?{clearComments:true}:{})},{...context,automatic:true,beforeCommit});
+            }catch(failure){
+                if(failure.code==='INVALID_REQUEST'||failure.message==='INVALID_REQUEST'){
+                    await clearAutoReceipt(requestId);
+                    requestId=undefined;
+                    const preview=await dispatchTrackerWrite({operation:'previewTrackerWrite',mode,month:request.month,revision:current.revision,rowIds:rows.map(r=>r.sourceRow),...(assignToMe?{assignToMe:true}:{}),...(clearComments?{clearComments:true}:{})},{...context,automatic:true});
+                    requestId=preview.write.requestId;await assertOptIn();
+                    await saveAutoReceipt(requestId,mode,request.month,writeMeta);
+                    try{result=await dispatchTrackerWrite({operation:'commitTrackerWrite',mode,month:request.month,revision:current.revision,requestId},{...context,automatic:true,beforeCommit});}
+                    catch(commitFailure){
+                        if(commitFailure.code!=='TRANSPORT_UNCERTAIN')throw commitFailure;
+                        result=await dispatchTrackerWrite({operation:'trackerWriteStatus',mode,month:request.month,requestId},context);
+                    }
+                }else if(failure.code==='TRANSPORT_UNCERTAIN'){
+                    result=await dispatchTrackerWrite({operation:'trackerWriteStatus',mode,month:request.month,requestId},context);
+                }else{throw failure;}
             }
             if(result.tracker)current=result.tracker;
             if(result.write.state!=='complete'){pending++;break;}

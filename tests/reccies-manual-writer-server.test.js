@@ -23,7 +23,7 @@ function setup(flags={}){
         getRangeList:addresses=>({setValue:()=>write(addresses)}),getParent:()=>({getSpreadsheetTimeZone:()=> 'Europe/London'})
     };}
     const tracker=sheet(data,'tracker'),requests=sheet(req,'requests'),changes=sheet(audit,'audit');
-    const context={Date,Session:{getActiveUser:()=>({getEmail:()=>actor}),getEffectiveUser:()=>({getEmail:()=>flags.effectiveEmail||actor})},PropertiesService:{getScriptProperties:()=>({getProperty:key=>props.get(key)??null,setProperty:(key,value)=>props.set(key,value)})},SpreadsheetApp:{newRichTextValue:()=>({setText(text){this.text=text;return this;},build(){return {text:this.text};}}),openById:jest.fn(id=>id==='audit-book'?{getSheetByName:name=>name==='Requests'?requests:changes}:{getSheetByName:()=>tracker}),DataValidationCriteria:{VALUE_IN_LIST:'list'},flush:jest.fn()},LockService:{getScriptLock:()=>({tryLock:()=>{if(locked||flags.busy)return false;locked=true;return true;},releaseLock:()=>{locked=false;}})},CacheService:{getScriptCache:()=>({put:(key,value)=>cache.set(key,value),get:key=>cache.get(key),remove:key=>cache.delete(key)})},Utilities:{getUuid:()=>`${String(++counter).padStart(8,'0')}-89ab-cdef-0123-456789abcdef`},console:{error:jest.fn()},ContentService:{MimeType:{JSON:'json'},createTextOutput:value=>({value,setMimeType(){return this;}})}};
+    const context={Date,Session:{getActiveUser:()=>({getEmail:()=>actor}),getEffectiveUser:()=>({getEmail:()=>flags.effectiveEmail||actor})},PropertiesService:{getScriptProperties:()=>({getProperty:key=>props.get(key)??null,setProperty:(key,value)=>props.set(key,value)})},SpreadsheetApp:{newRichTextValue:()=>({setText(text){this.text=text;return this;},build(){return {text:this.text};}}),openById:jest.fn(id=>id==='audit-book'?{getSheetByName:name=>name==='Requests'?requests:changes}:{getSheetByName:()=>tracker}),DataValidationCriteria:{VALUE_IN_LIST:'list'},flush:jest.fn()},LockService:{getScriptLock:()=>({tryLock:()=>{if(locked||flags.busy)return false;locked=true;return true;},releaseLock:()=>{locked=false;}})},CacheService:{getScriptCache:()=>({put:(key,value)=>cache.set(key,value),get:key=>cache.get(key),remove:key=>cache.delete(key),putAll:map=>{Object.entries(map).forEach(([k,v])=>cache.set(k,v));},getAll:keys=>Object.fromEntries(keys.map(k=>[k,cache.get(k)]))})},Utilities:{getUuid:()=>`${String(++counter).padStart(8,'0')}-89ab-cdef-0123-456789abcdef`},console:{error:jest.fn()},ContentService:{MimeType:{JSON:'json'},createTextOutput:value=>({value,setMimeType(){return this;}})}};
     context.SpreadsheetApp.openById.mockImplementation(id=>id==='audit-book'?{getSheetByName:name=>name==='Requests'?requests:name==='Records'?{getRange:()=>({getValues:()=>[]}),getDataRange:()=>({getValues:()=>[['Metadata ID','Sheet ID','Record identity'],...tagged.map(t=>[t.id,1,t.value])]})}:changes}:{getSheetByName:()=>tracker});
     context.Sheets={Spreadsheets:{DeveloperMetadata:{search:()=>({matchedDeveloperMetadata:tagged.filter(t=>data.includes(t.row)).map(t=>({developerMetadata:{metadataId:t.id,location:{dimensionRange:{sheetId:1,dimension:'ROWS',startIndex:data.indexOf(t.row),endIndex:data.indexOf(t.row)+1}}}}))})},Values:{batchUpdateByDataFilter:jest.fn(request=>{
         if(flags.sortAtWrite){data.splice(1,2,data[2],data[1]);flags.sortAtWrite=false;}
@@ -346,5 +346,35 @@ describe('syncRecordIdentifiers',()=>{
   expect(s.deleteTrigger).toHaveBeenCalledTimes(1);
   expect(s.createdTriggers).toEqual([{fn:'syncRecordIdentifiers',mins:15}]);
   expect(res.sync.modes).toHaveLength(2);
+ });
+});
+
+describe('autoCommit and shared verification cache',()=>{
+ test('autoCommit validates, writes sort-safely in one call, and is idempotent by requestId',()=>{
+  const t=setup({sortAtWrite:true}),id='99999999-89ab-cdef-0123-456789abcdef';
+  const result=t.post({operation:'autoCommit',requestId:id,mode:'main',month:'2026-09',cause:'verified',rows:[{dNumber:'D03120200',campaignId:'CP3G9KS'}]});
+  expect(result).toMatchObject({ok:true,state:'complete',requestId:id,results:[{state:'updated',after:'Yes',confirmed:true}]});
+  expect(t.data.find(r=>r[0]==='D03120200')[3]).toBe('Yes');
+  expect(t.data.find(r=>r[0]==='D03120201')[3]).toBe('No');
+  expect(t.post({operation:'autoCommit',requestId:id,mode:'main',month:'2026-09',cause:'verified',rows:[{dNumber:'D03120200',campaignId:'CP3G9KS'}]}).results).toEqual(result.results);
+  expect(t.write).toHaveBeenCalledTimes(1);
+ });
+ test('autoCommit supports cover assignment and comment clearing in one call and rejects non-verified cause',()=>{
+  const t=setup({sortAtWrite:true}),id='88888888-89ab-cdef-0123-456789abcdef';
+  t.props.set('REQUIRE_PER_USER_user@example.com','true');
+  t.props.set('OPS_NAME_user@example.com','Jett');
+  t.data[0].push('Ops Assigned','Group');t.data[1].push('Harry','Harry');t.data[2].push('Other','Other');
+  expect(t.post({operation:'autoCommit',requestId:id,mode:'main',month:'2026-09',cause:'manual',rows:[{dNumber:'D03120200',campaignId:'CP3G9KS'}]}).error).toBe('INVALID_REQUEST');
+  const res=t.post({operation:'autoCommit',requestId:id,mode:'main',month:'2026-09',cause:'verified',requirePerUser:true,assignToMe:true,clearComments:true,rows:[{dNumber:'D03120200',campaignId:'CP3G9KS'}]});
+  expect(res.results[0]).toMatchObject({confirmed:true,state:'updated',opsAfter:'Jett'});
+  expect(t.data.find(r=>r[0]==='D03120200').slice(3)).toEqual(['Yes','','Jett','Harry']);
+ });
+ test('getSharedChecks and putSharedChecks store and return validated compact campaign records without holding sheet locks',()=>{
+  const t=setup({busy:true});
+  const stored=t.post({operation:'putSharedChecks',entries:[{campaignId:'CP3G9KS',month:'2026-09',checkedAt:'2026-12-04T16:00:00.000Z',records:[{d:'D03120200',ok:'1',st:'SUCCESSFUL'}]},{campaignId:'BAD',month:'2026-09',checkedAt:'bad',records:[]}]});
+  expect(stored).toMatchObject({ok:true,stored:1});
+  const loaded=t.post({operation:'getSharedChecks',keys:[{campaignId:'CP3G9KS',month:'2026-09'},{campaignId:'CPOTHER',month:'2026-09'}]});
+  expect(loaded).toMatchObject({ok:true,hits:{'CP3G9KS:2026-09':{checkedAt:'2026-12-04T16:00:00.000Z',records:[{d:'D03120200',ok:'1',st:'SUCCESSFUL'}]}}});
+  expect(loaded.hits['CPOTHER:2026-09']).toBeUndefined();
  });
 });

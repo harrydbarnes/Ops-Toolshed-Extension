@@ -1,7 +1,7 @@
 jest.mock('../background/feature-mode',()=>({isFeatureModeActive:()=>true}));
-jest.mock('../background/reccie-writes',()=>({dispatchTrackerWrite:jest.fn()}));
-const {dispatchTrackerWrite}=require('../background/reccie-writes');
-const {scheduleFinancialVerification,runReccieAlarm,restoreReccieAlarms}=require('../background/reccies');
+jest.mock('../background/reccie-writes',()=>({dispatchTrackerWrite:jest.fn(),getSharedChecks:jest.fn(async()=>({})),putSharedChecks:jest.fn(async()=>0)}));
+const {dispatchTrackerWrite,putSharedChecks}=require('../background/reccie-writes');
+const {scheduleFinancialVerification,runReccieAlarm,restoreReccieAlarms,handlePassiveActualise}=require('../background/reccies');
 const {RECCIE_ALARM}=require('../background/reccie-automation');
 describe('financial verification jobs',()=>{
     let state,sender;
@@ -9,12 +9,12 @@ describe('financial verification jobs',()=>{
         state={reccieAutomation:{afterFinancial:true}};sender={id:chrome.runtime.id,tab:{id:42},frameId:0,url:'https://go.mediaocean.com/campaign-management/#campaign-id=CP3G9KS&ptb-ctx=actualize&mos=2026-09-01'};
         chrome.storage.local.get=jest.fn(async()=>structuredClone(state));chrome.storage.local.set=jest.fn(async value=>Object.assign(state,structuredClone(value)));
         chrome.storage.sync.get=jest.fn(async()=>({allFeaturesDisabled:false,onboardingAudience:'prisma'}));chrome.alarms.create=jest.fn(async()=>{});
-        chrome.storage.local.remove=jest.fn(async key=>{delete state[key];});chrome.alarms.clear=jest.fn(async()=>{});dispatchTrackerWrite.mockReset();
+        chrome.storage.local.remove=jest.fn(async key=>{delete state[key];});chrome.alarms.clear=jest.fn(async()=>{});dispatchTrackerWrite.mockReset();putSharedChecks.mockClear();
     });
     afterEach(()=>{delete global.fetch;});
     const schedule=async(request={changes:[{month:'2026-09',placementIds:['P3FLH1P']}]},from=sender)=>{const response=jest.fn();await scheduleFinancialVerification(request,from,response);return response.mock.calls[0][0];};
-    test('stores a campaign/month job 20 seconds ahead and repeated requests replace it',async()=>{
-        const before=Date.now(),result=await schedule();expect(result).toMatchObject({status:'success',scheduled:true});expect(result.due-before).toBeGreaterThanOrEqual(20000);
+    test('stores a campaign/month job 6 seconds ahead and repeated requests replace it',async()=>{
+        const before=Date.now(),result=await schedule();expect(result).toMatchObject({status:'success',scheduled:true});expect(result.due-before).toBeGreaterThanOrEqual(6000);
         await schedule();expect(Object.keys(state.reccieFinancialJobs)).toEqual(['CP3G9KS:2026-09']);expect(chrome.alarms.create).toHaveBeenCalledWith(RECCIE_ALARM+'CP3G9KS:2026-09',expect.objectContaining({when:expect.any(Number)}));
     });
     test('multi-month confirmed changes remain campaign scoped and opt-out schedules nothing',async()=>{
@@ -90,16 +90,33 @@ describe('financial verification jobs',()=>{
         state.reccieAutomation={afterFinancial:true,autoMark:true,autoCover:true,assignCover:assign};
         state.reccieConfirmedWriterIdentity='jett.hudson@wppmedia.com';
         await chrome.storage.session.set({recciePerUserWriterIdentity:state.reccieConfirmedWriterIdentity});
-        dispatchTrackerWrite.mockImplementation(async request=>request.operation==='previewTrackerWrite'
-            ?{write:{requestId:'cover-receipt'}}
-            :{write:{state:'complete',results:[{state:'updated',confirmed:true}]}});
+        dispatchTrackerWrite.mockResolvedValue({write:{state:'complete',results:[{state:'updated',confirmed:true}]}});
         await schedule();await runDue();
-        expect(dispatchTrackerWrite.mock.calls.map(([r])=>r.operation)).toEqual(['previewTrackerWrite','commitTrackerWrite']);
-        const preview=dispatchTrackerWrite.mock.calls[0][0];
-        expect(preview.rowIds).toEqual([2]);
-        expect(!!preview.assignToMe).toBe(assign);
+        expect(dispatchTrackerWrite.mock.calls.map(([r])=>r.operation)).toEqual(['autoCommitTrackerWrite']);
+        const writeReq=dispatchTrackerWrite.mock.calls[0][0];
+        expect(writeReq.rowIds).toEqual([2]);
+        expect(!!writeReq.assignToMe).toBe(assign);
         expect(state.reccieTracker.checks[3]).toBeUndefined();
         await chrome.storage.session.remove('recciePerUserWriterIdentity');
+    });
+    test('passive Actualise load cancels pending financial alarm and triggers immediate autoMarkVerified',async()=>{
+        setupCheck([]);
+        state.reccieAutomation={afterFinancial:true,autoMark:true};
+        dispatchTrackerWrite.mockResolvedValue({write:{state:'complete',results:[{state:'updated',confirmed:true}]}});
+        await schedule();
+        expect(state.reccieFinancialJobs['CP3G9KS:2026-09']).toBeDefined();
+        const response=jest.fn();
+        await handlePassiveActualise({
+            campaignId:'CP3G9KS',numericCampaignId:'123',requestMonth:'2026-09',total:1,
+            records:[{buySerialNumber:'D03120200',month:'2026-09',okToPay:'1',buyStatus:'SUCCESSFUL',placementNumber:'P3FLH1P'}]
+        },sender,response);
+        expect(response).toHaveBeenCalledWith({status:'success',updated:2});
+        expect(state.reccieFinancialJobs).toEqual({});
+        expect(chrome.alarms.clear).toHaveBeenCalledWith(RECCIE_ALARM+'CP3G9KS:2026-09');
+        expect(dispatchTrackerWrite.mock.calls.map(([r])=>r.operation)).toEqual(['autoCommitTrackerWrite']);
+        expect(dispatchTrackerWrite.mock.calls[0][0].rowIds).toEqual([2]);
+        expect(state.reccieCampaignIdCache).toEqual({CP3G9KS:'123'});
+        expect(state.reccieAutomationLastRun).toMatchObject({state:'complete',campaignId:'CP3G9KS'});
     });
     test.each(['off','account changed','disabled after confirming'])('does not cover another person when %s',async condition=>{
         setupCheck([record('P3FLH1P','D03120200')]);

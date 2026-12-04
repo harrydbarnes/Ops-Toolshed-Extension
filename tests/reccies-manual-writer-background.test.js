@@ -143,5 +143,25 @@ describe('manual Reccies worker writes',()=>{
     test('rejects old service and mismatched comment previews before commit',async()=>{
         await expect(manual({operation:'previewTrackerEdit',mode:'main',month:'2026-09',revision:'original',rowIds:[2],edits:[{sourceRow:2,reccied:'No',comments:'test'}]},context)).rejects.toThrow('notes update');await expect(commit()).rejects.toThrow('expired');
     });
+    test('autoCommitTrackerWrite commits verified rows in one request and applies confirmed results',async()=>{
+        fetchMock.mockResolvedValueOnce(response({requestId,mode:'main',month:'2026-09',state:'complete',kind:'status',results:[{dNumber:'D03120200',campaignId:'CP3G9KS',month:'2026-09',state:'updated',after:'Yes',confirmed:true}]}));
+        const beforeCommit=jest.fn(async()=>{});
+        const result=await manual({operation:'autoCommitTrackerWrite',requestId,mode:'main',month:'2026-09',revision:'original',rowIds:[2]},{...context,automatic:true,beforeCommit});
+        expect(beforeCommit).toHaveBeenCalledTimes(1);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({operation:'autoCommit',requestId,cause:'verified',rows:[{dNumber:'D03120200',campaignId:'CP3G9KS'}]});
+        expect(result.tracker.rows[0].reccied).toBe('Yes');
+        expect(state['reccieManualSave:main:2026-09']).toEqual({requestId,mode:'main',month:'2026-09'});
+    });
+    test('getSharedChecks and putSharedChecks read and publish cache entries and fail open cleanly',async()=>{
+        const {getSharedChecks,putSharedChecks}=require('../background/reccie-writes');
+        fetchMock.mockResolvedValueOnce(response({hits:{'CP3G9KS:2026-09':{checkedAt:'2026-12-04T16:00:00.000Z',records:[{d:'D03120200',ok:'1',st:'SUCCESSFUL'}]}}})).mockResolvedValueOnce(response({stored:1}));
+        const hits=await getSharedChecks([{campaignId:'CP3G9KS',month:'2026-09'}]);
+        expect(hits['CP3G9KS:2026-09'].records).toHaveLength(1);
+        const stored=await putSharedChecks([{campaignId:'CP3G9KS',month:'2026-09',checkedAt:'2026-12-04T16:00:00.000Z',records:[{d:'D03120200',ok:'1',st:'SUCCESSFUL'}]}]);
+        expect(stored).toBe(1);
+        fetchMock.mockRejectedValueOnce(Error('Offline'));
+        await expect(getSharedChecks([{campaignId:'CP3G9KS',month:'2026-09'}])).resolves.toEqual({});
+    });
 
 });

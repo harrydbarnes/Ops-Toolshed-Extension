@@ -13,7 +13,7 @@ const confirmedIdentityKey = 'reccieConfirmedWriterIdentity';
 function writerError(code, message) {
     return Object.assign(new Error(message), { code });
 }
-async function api(operation,body,beforeSend,timings){
+async function api(operation,body,beforeSend,timings,timeoutMs=25000){
     if(!endpoint||!endpoint.startsWith('https://script.google.com/'))throw Error('The per-user writer service is not configured.');
     if(!await chrome.permissions.contains({origins}))throw writerError('WRITER_PERMISSION_REQUIRED','Allow Google script access to update the tracker.');
     if(beforeSend)await beforeSend();
@@ -29,7 +29,7 @@ async function api(operation,body,beforeSend,timings){
     if (timings) timing.requestBytes = new TextEncoder().encode(payload).length;
     let response;
     try {
-        response=await fetch(endpoint,{method:'POST',credentials:'include',redirect:'follow',cache:'no-store',signal:AbortSignal.timeout(25000),headers:{'Content-Type':'text/plain;charset=UTF-8'},body:payload});
+        response=await fetch(endpoint,{method:'POST',credentials:'include',redirect:'follow',cache:'no-store',signal:AbortSignal.timeout(timeoutMs),headers:{'Content-Type':'text/plain;charset=UTF-8'},body:payload});
         timing.headersMs = Math.round(performance.now() - started);
         timing.totalMs = timing.headersMs;
         timing.httpStatus = response.status ?? null;
@@ -179,6 +179,28 @@ async function runTrackerWrite(request,{queueWrite,assertActive,automatic=false,
         await chrome.storage.session.set({[previewPrefix+result.requestId]:{token:result.token,revision:request.revision,mode,month,expires:Date.now()+Math.max(1,Math.min(Number(result.expiresInSeconds)||120,600)-10)*1000}});
         delete result.token;return {write:result};
     }
+    if(request.operation==='autoCommitTrackerWrite'){
+        if(!automatic||typeof beforeCommit!=='function')throw Error('Automatic tracker updates need a current opt-in check.');
+        if(typeof request.requestId!=='string'||!/^[a-zA-Z0-9-]{20,80}$/.test(request.requestId))throw Error('Invalid save request.');
+        if(!Array.isArray(request.rowIds)||!request.rowIds.length||request.rowIds.length>100||new Set(request.rowIds).size!==request.rowIds.length)throw Error('Select between 1 and 100 D numbers for one update.');
+        const rows=request.rowIds.map(id=>{
+            const matches=tracker.rows.filter(row=>row.sourceRow===id);
+            if(matches.length!==1||matches[0].issue||matches[0].month!==month)throw Error('Selection contains a missing, duplicate or invalid placement.');
+            return {dNumber:matches[0].dNumber,campaignId:matches[0].campaignId};
+        });
+        const clearComments=request.clearComments===true;
+        const assignToMe=request.assignToMe===true&&cover?.assign===true;
+        const payload={requestId:request.requestId,mode,month,rows,...(assignToMe?{assignToMe:true}:{}),cause:'verified',...(clearComments?{clearComments:true}:{})};
+        await chrome.storage.local.set({[receiptKey(mode,month)]:{requestId:request.requestId,mode,month}});
+        let result=await api('autoCommit',payload,beforeCommit,timings);
+        if(typeof result.manualEnabled==='boolean'&&typeof result.email==='string'&&!result.requestId&&!result.results){
+            result=await api('autoCommit',payload,beforeCommit,timings);
+        }
+        if(result.requestId!==request.requestId||!Array.isArray(result.results))throw Error('Unexpected save receipt. Use Check save result before retrying.');
+        if(assignToMe&&result.assignToMe!==true)throw Error('The Google tracker service needs the assignment update. No changes saved.');
+        if(clearComments&&(result.clearComments!==true||result.kind!=='edit'))throw Error('The tracker service needs the comment-removal update. No save was started.');
+        return {write:result,tracker:await applyReceipt(result,key,mode,month,queueWrite)};
+    }
     if(request.operation!=='commitTrackerWrite')throw Error('Unknown tracker update action.');
     if(automatic&&typeof beforeCommit!=='function')throw Error('Automatic tracker updates need a current opt-in check.');
     const previewKey=previewPrefix+request.requestId;
@@ -189,4 +211,64 @@ async function runTrackerWrite(request,{queueWrite,assertActive,automatic=false,
     const result=await api('commit',{requestId:request.requestId,token:prepared.token},automatic?beforeCommit:undefined,timings);
     if(result.requestId!==request.requestId)throw Error('Unexpected save receipt. Use Check save result before retrying.');
     return {write:result,tracker:await applyReceipt(result,key,mode,month,queueWrite)};
+}
+
+async function sharedCacheReady() {
+    if (!endpoint || !endpoint.startsWith('https://script.google.com/')) return null;
+    if (!await chrome.permissions?.contains?.({ origins })) return null;
+    if (writerMode.perUser) {
+        const expectedEmail = (await chrome.storage.session?.get?.(sessionIdentityKey))?.[sessionIdentityKey];
+        if (!expectedEmail) return null;
+        return expectedEmail;
+    }
+    return '';
+}
+
+export async function getSharedChecks(keys) {
+    try {
+        if (!Array.isArray(keys) || !keys.length) return {};
+        const ready = await sharedCacheReady();
+        if (ready === null) return {};
+        const valid = keys.filter(item => item && /^CP[A-Z0-9]{3,20}$/.test(item.campaignId || '') && core.validMonth(item.month)).slice(0, 50);
+        if (!valid.length) return {};
+        const payload = {
+            operation: 'getSharedChecks',
+            keys: valid,
+            ...(writerMode.perUser ? { requirePerUser: true, ...(ready ? { expectedEmail: ready } : {}) } : {})
+        };
+        const response = await fetch(endpoint, {
+            method: 'POST', credentials: 'include', redirect: 'follow', cache: 'no-store',
+            signal: AbortSignal.timeout(3500),
+            headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+            body: JSON.stringify(payload)
+        });
+        if (!response.ok || !['https://script.google.com', 'https://script.googleusercontent.com'].includes(new URL(response.url).origin) ||
+            !(response.headers.get('content-type') || '').includes('application/json')) return {};
+        const data = await response.json();
+        return data?.service === 'ops-toolshed-reccies-writer' && data.ok && data.hits && typeof data.hits === 'object' ? data.hits : {};
+    } catch (_) { return {}; }
+}
+
+export async function putSharedChecks(entries) {
+    try {
+        if (!Array.isArray(entries) || !entries.length) return 0;
+        const ready = await sharedCacheReady();
+        if (ready === null) return 0;
+        const valid = entries.filter(item => item && /^CP[A-Z0-9]{3,20}$/.test(item.campaignId || '') && core.validMonth(item.month) && Array.isArray(item.records)).slice(0, 50);
+        if (!valid.length) return 0;
+        const payload = {
+            operation: 'putSharedChecks',
+            entries: valid,
+            ...(writerMode.perUser ? { requirePerUser: true, ...(ready ? { expectedEmail: ready } : {}) } : {})
+        };
+        const response = await fetch(endpoint, {
+            method: 'POST', credentials: 'include', redirect: 'follow', cache: 'no-store',
+            signal: AbortSignal.timeout(5000),
+            headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+            body: JSON.stringify(payload)
+        });
+        if (!response.ok || !(response.headers.get('content-type') || '').includes('application/json')) return 0;
+        const data = await response.json();
+        return data?.service === 'ops-toolshed-reccies-writer' && data.ok ? (Number(data.stored) || 0) : 0;
+    } catch (_) { return 0; }
 }

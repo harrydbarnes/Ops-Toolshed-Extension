@@ -12,10 +12,10 @@ describe('automatic tracker updates',()=>{
         dispatchTrackerWrite.mockReset().mockImplementation(async request=>request.operation==='previewTrackerWrite'?{write:{requestId:'01234567-89ab-cdef-0123-456789abcdef'}}:{tracker,write:{state:'complete',results:[{state:'updated',confirmed:true}]}});
     });
     const run=()=>autoMarkVerified(tracker,{mode:'main',month:'2026-09',rowIds:[2]},context);
-    test('Main Tracker uses the verified report month for preview, commit and storage',async()=>{
+    test('Main Tracker uses single-call autoCommit with the verified report month',async()=>{
         await autoMarkVerified(tracker,{rowIds:[2]},context);
         expect(dispatchTrackerWrite.mock.calls.map(([r])=>[r.operation,r.month])).toEqual([
-            ['previewTrackerWrite','2026-09'],['commitTrackerWrite','2026-09']
+            ['autoCommitTrackerWrite','2026-09']
         ]);
         expect(state['reccieTracker:2026-09'].lastAutoUpdate.saved).toBe(1);
     });
@@ -47,13 +47,12 @@ describe('automatic tracker updates',()=>{
     test('comment clearing is requested only with its separate opt-in',async()=>{
         state.reccieAutomation.clearCommentsOnMarkYes=true;
         await run();
-        expect(dispatchTrackerWrite).toHaveBeenCalledWith(expect.objectContaining({operation:'previewTrackerWrite',clearComments:true}),expect.anything());
+        expect(dispatchTrackerWrite).toHaveBeenCalledWith(expect.objectContaining({operation:'autoCommitTrackerWrite',clearComments:true}),expect.anything());
     });
     test('turning comment removal off before commit prevents the clearing save',async()=>{
         state.reccieAutomation.clearCommentsOnMarkYes=true;
         chrome.storage.local.set.mockImplementation(async data=>{Object.assign(state,structuredClone(data));if(data.reccieAutomationLastRun)state.reccieAutomation.clearCommentsOnMarkYes=false;});
         dispatchTrackerWrite.mockImplementation(async(request,options)=>{
-            if(request.operation==='previewTrackerWrite')return {write:{requestId:'clear-comments-test'}};
             await options.beforeCommit();throw Error('Commit should be cancelled');
         });
         const result=await run();expect(result.lastAutoUpdate.saved).toBe(0);expect(result.lastAutoUpdate.error).toContain('comment removal was switched off');
@@ -61,7 +60,6 @@ describe('automatic tracker updates',()=>{
     test('late opt-out during progress persistence is rejected by the final commit guard',async()=>{
         chrome.storage.local.set.mockImplementation(async data=>{Object.assign(state,structuredClone(data));if(data.reccieAutomationLastRun)state.reccieAutomation.autoMark=false;});
         dispatchTrackerWrite.mockImplementation(async(request,options)=>{
-            if(request.operation==='previewTrackerWrite')return {write:{requestId:'01234567-89ab-cdef-0123-456789abcdef'}};
             await options.beforeCommit();throw Error('Commit should be cancelled');
         });
         const result=await run();expect(result.lastAutoUpdate.saved).toBe(0);expect(result.lastAutoUpdate.error).toContain('switched off');
@@ -70,10 +68,11 @@ describe('automatic tracker updates',()=>{
         const seed=tracker.rows[0];
         tracker.rows=Array.from({length:101},(_,index)=>({...seed,sourceRow:index+2,dNumber:`D${3100000+index}`}));
         tracker.checks=Object.fromEntries(tracker.rows.map(row=>[row.sourceRow,{state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL',checkedAt:new Date().toISOString()}]));
-        dispatchTrackerWrite.mockImplementation(async request=>request.operation==='previewTrackerWrite'?{write:{requestId:'pending-batch'}}:{write:{state:'pending',results:[]}});
+        dispatchTrackerWrite.mockResolvedValue({write:{state:'pending',results:[]}});
         await autoMarkVerified(tracker,{mode:'main',month:'2026-09',rowIds:tracker.rows.map(row=>row.sourceRow)},context);
-        expect(state['reccieAutoReceipt:pending-batch'].remaining).toEqual([{dNumber:'D3100100',campaignId:seed.campaignId,month:seed.month}]);
-        expect(dispatchTrackerWrite.mock.calls.filter(([request])=>request.operation==='commitTrackerWrite')).toHaveLength(1);
+        const receiptKey=Object.keys(state).find(k=>k.startsWith('reccieAutoReceipt:'));
+        expect(state[receiptKey].remaining).toEqual([{dNumber:'D3100100',campaignId:seed.campaignId,month:seed.month}]);
+        expect(dispatchTrackerWrite.mock.calls.filter(([request])=>request.operation==='autoCommitTrackerWrite')).toHaveLength(1);
     });
     test.each(['dNumber', 'campaignId', 'month'])('different %s values do not count as duplicate tracker rows', async field => {
         tracker.rows.push({ ...tracker.rows[0], sourceRow: 3, [field]: 'different' });
@@ -101,10 +100,10 @@ describe('automatic tracker updates',()=>{
         await run();
         expect(dispatchTrackerWrite).not.toHaveBeenCalled();
     });
-    test('requires opt-in and uses preview/commit with an automatic audit cause',async()=>{
+    test('requires opt-in and uses single-call autoCommit with a durable receipt',async()=>{
         state.reccieAutomation.autoMark=false;await run();expect(dispatchTrackerWrite).not.toHaveBeenCalled();
         state.reccieAutomation.autoMark=true;const result=await run();expect(result.lastAutoUpdate.saved).toBe(1);
-        expect(dispatchTrackerWrite.mock.calls.map(([r])=>r.operation)).toEqual(['previewTrackerWrite','commitTrackerWrite']);
+        expect(dispatchTrackerWrite.mock.calls.map(([r])=>r.operation)).toEqual(['autoCommitTrackerWrite']);
         expect(dispatchTrackerWrite.mock.calls[0][1].automatic).toBe(true);
         expect(chrome.storage.local.set.mock.calls.some(([data])=>Object.keys(data).some(key=>key.startsWith('reccieAutoReceipt:')))).toBe(true);
     });
@@ -112,13 +111,19 @@ describe('automatic tracker updates',()=>{
         if(reason==='failed')tracker.checks[2].state='error';if(reason==='unreconciled')tracker.checks[2].reconciled='0';if(reason==='stale')tracker.checks[2].checkedAt='2020-01-01T00:00:00Z';if(reason==='other-person')tracker.rows[0].ops='Other';if(reason==='duplicate')tracker.rows.push({...tracker.rows[0],sourceRow:3});if(reason==='csv')tracker.source.type='csv';if(reason==='already-yes')tracker.rows[0].reccied='Yes';
         state.reccieTracker=tracker;await run();expect(dispatchTrackerWrite).not.toHaveBeenCalled();
     });
-    test('turning off during preview prevents the commit',async()=>{
-        dispatchTrackerWrite.mockImplementation(async()=>{state.reccieAutomation.autoMark=false;return {write:{requestId:'01234567-89ab-cdef-0123-456789abcdef'}};});
-        const result=await run();expect(dispatchTrackerWrite).toHaveBeenCalledTimes(1);expect(result.lastAutoUpdate.error).toContain('switched off');
+    test('falls back to preview/commit on older service INVALID_REQUEST and blocks commit if turned off during preview',async()=>{
+        dispatchTrackerWrite.mockImplementation(async request=>{
+            if(request.operation==='autoCommitTrackerWrite')throw Object.assign(Error('INVALID_REQUEST'),{code:'INVALID_REQUEST'});
+            if(request.operation==='previewTrackerWrite'){state.reccieAutomation.autoMark=false;return {write:{requestId:'01234567-89ab-cdef-0123-456789abcdef'}};}
+            return {tracker,write:{state:'complete',results:[{state:'updated',confirmed:true}]}};
+        });
+        const result=await run();
+        expect(dispatchTrackerWrite.mock.calls.map(([r])=>r.operation)).toEqual(['autoCommitTrackerWrite','previewTrackerWrite']);
+        expect(result.lastAutoUpdate.error).toContain('switched off');
     });
-    test('a timed-out commit reads status and never repeats a write',async()=>{
-        dispatchTrackerWrite.mockImplementation(async request=>{if(request.operation==='previewTrackerWrite')return {write:{requestId:'01234567-89ab-cdef-0123-456789abcdef'}};if(request.operation==='commitTrackerWrite')throw Object.assign(Error('Transport failed with arbitrary wording'), {code:'TRANSPORT_UNCERTAIN'});return {write:{state:'pending',results:[]}};});
-        const result=await run();expect(result.lastAutoUpdate.pending).toBe(1);expect(dispatchTrackerWrite.mock.calls.map(([r])=>r.operation)).toEqual(['previewTrackerWrite','commitTrackerWrite','trackerWriteStatus']);
+    test('a timed-out autoCommit reads status and never repeats a write',async()=>{
+        dispatchTrackerWrite.mockImplementation(async request=>{if(request.operation==='autoCommitTrackerWrite')throw Object.assign(Error('Transport failed with arbitrary wording'), {code:'TRANSPORT_UNCERTAIN'});return {write:{state:'pending',results:[]}};});
+        const result=await run();expect(result.lastAutoUpdate.pending).toBe(1);expect(dispatchTrackerWrite.mock.calls.map(([r])=>r.operation)).toEqual(['autoCommitTrackerWrite','trackerWriteStatus']);
     });
     test('assignment matching requires a selected person and supported role',()=>{expect(assigned({ops:'Harry'},{person:'harry',assignment:'any'})).toBe(true);expect(assigned({ops:'Harry'},{assignment:'ops'})).toBe(false);expect(assigned({ops:'Harry'},{person:'__all__',assignment:'ops'})).toBe(false);});
 });
