@@ -132,6 +132,7 @@ describe('Reccies background reads', () => {
         expect(result.status).toBe('success');
         expect(fetchMock.mock.calls[0][0]).toContain('sheet=Early%20Reccie%20report');
         expect(result.tracker.source).toMatchObject({type:'automatic',fallback:true,eligibleCampaigns:0});
+        expect(result.readTiming).toMatchObject({headersMs:expect.any(Number),bodyMs:expect.any(Number),fetchMs:expect.any(Number),csvCharacters:csv.length});
         expect(state.reccieTracker).toBeUndefined();
     });
     test.each(['workers-0','workers-21','workers-1.5','workers-99','toString'])('rejects invalid worker method %s before making requests',async method=>{
@@ -215,7 +216,7 @@ describe('Reccies background reads', () => {
         const clock = jest.spyOn(performance,'now').mockImplementation(()=>now);
         fetchMock.mockImplementation(async url=>{
             now += 25;
-            return {ok:true,status:200,json:async()=>{
+            return {ok:true,status:200,headers:{get:name=>({'content-length':'4096','x-request-id':'prisma-test-id'})[name]},json:async()=>{
                 now += 5;
                 return url.includes('publicforui') ? {id:3062760,publicId:'CP3G9KS'} :
                     {status:0,total:372,nodes:state.reccieTracker.rows.map(item=>fieldNode(item.dNumber))};
@@ -225,10 +226,11 @@ describe('Reccies background reads', () => {
             await call(handleReccies,sender,{operation:'check',revision:state.reccieTracker.revision,rowIds:state.reccieTracker.rows.map(item=>item.sourceRow)});
             expect(fetchMock).toHaveBeenCalledTimes(2);
             expect(Object.values(state.reccieTracker.checks).every(item=>item.state==='ready')).toBe(true);
-            expect(state.reccieTracker.lastCheckTiming).toMatchObject({rows:372,campaigns:1,totalMs:60,skippedRows:0,cacheHits:0,retries:0});
-            expect(state.reccieTracker.lastCheckTiming.campaignsDetail[0]).toMatchObject({rows:372,queueMs:0,totalMs:60,outcome:'success',requests:[
+            expect(state.reccieTracker.lastCheckTiming).toMatchObject({rows:372,campaigns:1,totalMs:60,queryWallMs:60,skippedRows:0,cacheHits:0,retries:0,resultCounts:{ready:372}});
+            expect(state.reccieTracker.lastCheckTiming.campaignsDetail[0]).toMatchObject({rows:372,queueMs:0,totalMs:60,outcome:'success',returnedRecords:372,requests:[
                 {phase:'lookup',headersMs:25,totalMs:30,httpStatus:200,ok:true,activeRequestsAtStart:1,activeGridsAtStart:0},
-                {phase:'grid',headersMs:25,totalMs:30,httpStatus:200,ok:true,activeRequestsAtStart:1,activeGridsAtStart:1}
+                {phase:'grid',headersMs:25,afterHeadersMs:5,totalMs:30,httpStatus:200,ok:true,activeRequestsAtStart:1,activeGridsAtStart:1,
+                    requestBytes:expect.any(Number),requestFields:110,contentLengthBytes:4096,requestId:'prisma-test-id'}
             ]});
         } finally { clock.mockRestore(); }
     });
@@ -322,7 +324,7 @@ describe('Reccies background reads', () => {
         });
         await call(handleReccies,sender,{operation:'check',method:'workers-3',revision:state.reccieTracker.revision,rowIds:[2,3]});
         const detail=state.reccieTracker.lastCheckTiming.campaignsDetail.find(item=>item.campaign===row.campaignId);
-        expect(detail).toMatchObject({attempts:1,outcome:'error',requests:[{phase:'lookup',attempt:1,ok:true},{phase:'grid',attempt:1,ok:false,timeoutPhase:'awaiting-headers'}]});
+        expect(detail).toMatchObject({attempts:1,outcome:'error',retryDisposition:'full-grid-header-timeout',requests:[{phase:'lookup',attempt:1,ok:true},{phase:'grid',attempt:1,ok:false,timeoutPhase:'awaiting-headers'}]});
         expect(state.reccieTracker.lastCheckTiming.retries).toBe(0);
         expect(state.reccieTracker.checks[2]).toMatchObject({state:'error',message:expect.stringContaining('awaiting response headers')});
         expect(state.reccieTracker.checks[3].state).toBe('ready');
@@ -479,5 +481,24 @@ describe('Reccies background reads', () => {
             message:expect.stringContaining("Check you're on the right location")
         });
         expect(checked.tracker.checks[3].state).toBe('error');
+    });
+    test('caches publicId to numeric campaign ID across runs and refreshes stale entries on 404',async()=>{
+        await call(handleReccies,sender,{operation:'import',csv,month:'2026-09'});
+        fetchMock.mockResolvedValueOnce({ok:true,status:200,json:async()=>({id:3062760,publicId:'CP3G9KS'})})
+            .mockResolvedValueOnce({ok:true,status:200,json:async()=>({status:0,total:1,nodes:[fieldNode()]})});
+        await call(handleReccies,sender,{operation:'check',revision:state.reccieTracker.revision,rowIds:[2]});
+        expect(state.reccieCampaignIdCache).toEqual({CP3G9KS:'3062760'});
+        fetchMock.mockClear();
+        fetchMock.mockResolvedValueOnce({ok:true,status:200,json:async()=>({status:0,total:1,nodes:[fieldNode()]})});
+        await call(handleReccies,sender,{operation:'check',revision:state.reccieTracker.revision,rowIds:[2]});
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(fetchMock.mock.calls[0][0]).toContain('/3062760/queryservice/');
+        fetchMock.mockClear();
+        fetchMock.mockResolvedValueOnce({ok:false,status:404,json:async()=>({})})
+            .mockResolvedValueOnce({ok:true,status:200,json:async()=>({id:9999999,publicId:'CP3G9KS'})})
+            .mockResolvedValueOnce({ok:true,status:200,json:async()=>({status:0,total:1,nodes:[fieldNode()]})});
+        await call(handleReccies,sender,{operation:'check',revision:state.reccieTracker.revision,rowIds:[2]});
+        expect(state.reccieCampaignIdCache).toEqual({CP3G9KS:'9999999'});
+        expect(state.reccieTracker.checks[2].state).toBe('ready');
     });
 });

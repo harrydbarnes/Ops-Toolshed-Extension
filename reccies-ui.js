@@ -6,7 +6,26 @@
     const enabled = () => root.dataset.recciesUi === 'v2';
     const tracks = new Map();
     let contentKey = '', contentTransition = null, listAnimation = null;
-    let filtersHidden = false, filterFrame = 0, filterTimer = 0, filterToken = 0, summaryAnimation = null;
+    let filtersHidden = false, filterFrame = 0, filterTimer = 0, filterToken = 0, summaryAnimation = null, setupOpen = true;
+    const setupToggle = document.createElement('button');
+    setupToggle.type = 'button';
+    setupToggle.id = 'reccies-setup-toggle';
+    setupToggle.className = 'reccies-setup-toggle';
+    setupToggle.hidden = true;
+    document.querySelector('.reccie-progress-context')?.append(setupToggle);
+    function setSetupOpen(open) {
+        setupOpen = Boolean(open);
+        root.classList.toggle('is-setup-collapsed', enabled() && !setupOpen);
+        setupToggle.hidden = !enabled();
+        setupToggle.textContent = setupOpen ? 'Setup & Person ▴' : 'Setup & Person ▾';
+        setupToggle.setAttribute('aria-expanded', String(setupOpen));
+    }
+    setupToggle.addEventListener('click', () => setSetupOpen(!setupOpen));
+    const assignmentFields = $('assignment-fields');
+    const assignmentHome = document.createComment('Original assignment position');
+    assignmentFields?.before(assignmentHome);
+    const personCard = document.createElement('div');
+    personCard.className = 'reccies-person-card';
     const filters = document.querySelector('.filters');
     const filterBody = document.createElement('div'); filterBody.id = 'reccies-filter-body';
     filterBody.append(...filters.childNodes); filters.append(filterBody);
@@ -22,10 +41,13 @@
     filterToggle.setAttribute('aria-controls', filterBody.id); filterHeader.append(heading, filterToggle); filters.prepend(filterHeader);
     const filterSummary = document.createElement('div'); filterSummary.className = 'reccies-filter-summary';
     const summaryText = document.createElement('span'); summaryText.id = 'reccies-filter-summary-text';
-    const summaryClear = document.createElement('button'); summaryClear.type = 'button'; summaryClear.textContent = 'Clear filters';
+    let summarySignature = '';
+    const summaryClear = document.createElement('button'); summaryClear.type = 'button'; summaryClear.textContent = 'Clear';
+    summaryClear.id = 'reccies-filter-summary-clear';
     summaryClear.addEventListener('click', () => $('clear-filters').click());
     filterSummary.append(summaryText, summaryClear); filterHeader.after(filterSummary);
     const resultsMeta = document.createElement('div'); resultsMeta.className = 'reccies-results-meta';
+    const trackerMeta = document.createElement('div'); trackerMeta.className = 'reccies-tracker-meta';
     const summaryHome = document.createComment('Original summary position');
     $('summary').before(summaryHome);
     $('reccie-results-asof').before(resultsMeta);
@@ -74,6 +96,24 @@
         updateFilters();
     }
     filterToggle.addEventListener('click', () => setFiltersHidden(!filtersHidden, true));
+    summaryText.addEventListener('click', event => {
+        const shortcut = event.target.closest('[data-filter-target]');
+        if (!shortcut) return;
+        const target = $(shortcut.dataset.filterTarget);
+        const control = target.matches('input,select') ? target :
+            target.querySelector('button.is-selected:not(:disabled), input:checked:not(:disabled)') ||
+            target.querySelector('button:not(:disabled), input:not(:disabled)');
+        setFiltersHidden(false);
+        if (personCard.contains(target) && !setupOpen) setSetupOpen(true);
+        const area = target.closest('label,.filter-column,.status-filter-card') || target;
+        document.querySelector('.reccies-filter-jump')?.classList.remove('reccies-filter-jump');
+        area.classList.add('reccies-filter-jump');
+        area.scrollIntoView?.({block:'nearest'});
+        control?.focus({preventScroll:true});
+        if (control?.matches('select')) {
+            try { control.showPicker?.(); } catch (_) { /* The focused select is still available. */ }
+        }
+    });
     function transitionContent(update, key) {
         const changed = contentKey && key !== contentKey;
         contentKey = key;
@@ -121,8 +161,32 @@
         const role = $('assignment').selectedOptions[0]?.textContent || 'Assignment';
         const status = $('tracker-status').selectedOptions[0]?.textContent || 'Any';
         const selected = inputs.filter(input => input.checked).length;
+        const note = chips.querySelector('[data-note-filter]:checked');
         const query = $('search').value.trim();
-        summaryText.textContent = [role, person, `Tracker: ${status}`, selected ? `${selected} Prisma filter${selected === 1 ? '' : 's'}` : 'Any Prisma status', query ? `Search: ${query}` : ''].filter(Boolean).join(' · ');
+        const showBy = $('show-by')?.value === 'campaign' ? 'By campaign' : '';
+        const parts = [
+            ['assignment', role],
+            ['person', person],
+            ['show-by-segments', showBy],
+            ['tracker-status-segments', status !== 'Any' ? `Tracker: ${status}` : ''],
+            ['reccies-prisma-summary-target', selected ? `${selected} Prisma filter${selected === 1 ? '' : 's'}` : ''],
+            [note?.id, note?.closest('label').hidden === false ? note.closest('label').textContent.trim() : ''],
+            ['search', query ? `Search: ${query}` : '']
+        ].filter(([, label]) => label);
+        const signature = JSON.stringify(parts);
+        if (signature !== summarySignature) {
+            summarySignature = signature;
+            summaryText.replaceChildren();
+            for (const [target, label] of parts) {
+                if (summaryText.childNodes.length) summaryText.append(' · ');
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.dataset.filterTarget = target;
+                button.setAttribute('aria-controls', target);
+                button.textContent = label;
+                summaryText.append(button);
+            }
+        }
         summaryClear.hidden = $('clear-filters').hidden;
         summaryClear.disabled = $('clear-filters').disabled;
         const labels = [...chips.querySelectorAll('label')].filter(label => !label.hidden);
@@ -147,11 +211,30 @@
     function refreshLayout() { tracks.forEach((_, track) => updateSegments(track)); updateFilters(); }
     function apply(value) {
         root.dataset.recciesUi = value === false ? 'v1' : 'v2';
-        const ms = $('multi-select-controls');
+        const openCampaigns = $('open-all-campaigns'), multiSelect = $('multi-select-controls');
         const refresh = $('refresh-tracker');
-        if (enabled()) resultsMeta.append($('summary'), $('reccie-results-asof'), ...(refresh ? [refresh] : []), ...(ms ? [ms] : []));
-        else { summaryHome.after($('summary')); resultsMeta.after($('reccie-results-asof'), ...(refresh ? [refresh] : []), ...(ms ? [ms] : [])); }
+        const asOf = $('reccie-results-asof');
+        if (enabled()) {
+            filterToggle.before(identity);
+            const settingsCard = document.querySelector('.reccies-settings-card');
+            if (assignmentFields && settingsCard) {
+                if (!personCard.isConnected) settingsCard.after(personCard);
+                if (assignmentFields.parentElement !== personCard) personCard.append(assignmentFields);
+            }
+            trackerMeta.append(asOf, refresh);
+            resultsMeta.append($('summary'), trackerMeta, openCampaigns, multiSelect);
+        } else {
+            filterBody.prepend(identity);
+            if (assignmentFields && assignmentHome.parentNode) assignmentHome.after(assignmentFields);
+            personCard.remove();
+            const actions = $('reccie-results-actions');
+            actions.append(openCampaigns, multiSelect);
+            summaryHome.after($('summary'));
+            resultsMeta.after(asOf, refresh, actions);
+            trackerMeta.remove();
+        }
         setFiltersHidden(filtersHidden);
+        setSetupOpen(setupOpen);
         if (enabled()) {
             if (!joined.isConnected) { url.before(joined); joined.append(url, read); }
             read.textContent = 'Read'; read.setAttribute('aria-label', 'Read Google Sheet');
@@ -253,7 +336,7 @@
         const timer = setTimeout(complete, 180);
         return true;
     }
-    window.reccieUi = {enabled, updateSegments, updateFilters, decorateCard, reveal, closeDialog, transitionContent};
+    window.reccieUi = {enabled, updateSegments, updateFilters, decorateCard, reveal, closeDialog, transitionContent, setSetupOpen};
     apply(true);
     Promise.resolve(chrome.storage.sync?.get({recciesV2Enabled:true})).then(settings => apply(settings?.recciesV2Enabled)).catch(() => {});
     chrome.storage.onChanged?.addListener((changes, area) => {

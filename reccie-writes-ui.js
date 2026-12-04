@@ -14,7 +14,20 @@
         const main=document.querySelector('main');
         const topSlot=document.getElementById('writer-top-slot');
         const settingsSlot=document.getElementById('writer-settings-slot');
-        let writerReady=!writerMode.perUser,connectionKey='',connectionSequence=0,hasConfirmedAccount=false,skippedSetup=false,checkingSilently=false;
+        let writerReady=!writerMode.perUser,connectionKey='',connectionSequence=0,hasConfirmedAccount=false,skippedSetup=false,checkingSilently=false,connectedEmail='';
+        function isAssignedToCurrentUser(row,context){
+            const ops=String(row?.ops||'').trim().toLowerCase();
+            if(!ops)return false;
+            const candidates=new Set();
+            const person=String(context?.person||'').trim().toLowerCase();
+            if(person&&person!=='__all__')candidates.add(person);
+            const parts=/^([a-z-]+)\.([a-z-]+)@/i.exec(connectedEmail||'');
+            if(parts){
+                candidates.add(`${parts[1].toLowerCase()} ${parts[2].toLowerCase()}`);
+                candidates.add(parts[1].toLowerCase());
+            }
+            return candidates.has(ops);
+        }
         const connectionStatus=document.getElementById('writer-connection-status');
         const connectionSummary=document.getElementById('writer-connection-summary');
         const activationHint=document.getElementById('writer-activation-hint');
@@ -146,7 +159,8 @@
             if(skipReadOnly)skipReadOnly.addEventListener('click',()=>{skippedSetup=true;syncConnectionLayout();});
             if(resetAccount)resetAccount.addEventListener('click',()=>confirmDisconnect());
             Promise.resolve(chrome.storage.local.get('reccieConfirmedWriterIdentity')).then(stored=>{
-                if(stored?.reccieConfirmedWriterIdentity){hasConfirmedAccount=true;checkingSilently=true;}
+                const identity=stored?.reccieConfirmedWriterIdentity;
+                if(identity){hasConfirmedAccount=true;checkingSilently=true;if(typeof identity==='string')connectedEmail=identity;else if(identity?.email)connectedEmail=identity.email;}
                 syncConnectionLayout();
             }).catch(()=>syncConnectionLayout());
         }
@@ -167,6 +181,7 @@
                 const response=await request(activate?'activatePerUserWriter':'trackerWriteConnection',{confirmAccount:interactive&&!activate},context),connection=response.connection;
                 if(sequence!==connectionSequence)return;
                 checkingSilently=false;
+                if(connection.email)connectedEmail=connection.email;
                 if(connection.enforced===true)hasConfirmedAccount=true;
                 writerReady=connection.ready===true&&connection.enforced===true&&connection.perUser===true;
                 setConnectionStatus(`Connected as ${connection.email}. ${writerReady?'Ready to update the tracker using your Google account.':connection.ready?"Both spreadsheets are accessible. Click 'Use my Google account for updates' to finish setup.":connection.problems.join(' ')}`,false);
@@ -230,14 +245,17 @@
                     return node('li',edit?`${row.dNumber}: ${row.reccied||'Blank'} → ${edit.reccied}${edit.comments?' · '+edit.comments:''}`:`${row.dNumber}: ${row.reccied||'Blank'} → Yes`);
                 }));
             }
-            const label=node('label');const confirm=node('input');confirm.type='checkbox';label.append(confirm,document.createTextNode(edits?' I have reviewed these comments and tracker statuses.':rows?.length===1?' I have reconciled this placement and want to mark it Yes.':' I have reconciled these placements and want to mark them Yes.'));
+            const allVerifiedReady=!statusOnly&&!edits&&Array.isArray(rows)&&rows.length>0&&rows.every(row=>context.tracker?.checks?.[row.sourceRow]?.state==='ready');
+            const needsAssignOption=!statusOnly&&!edits&&Array.isArray(rows)&&rows.some(row=>!isAssignedToCurrentUser(row,context));
+            const label=node('label');const confirm=node('input');confirm.type='checkbox';confirm.checked=allVerifiedReady;label.append(confirm,document.createTextNode(edits?' I have reviewed these comments and tracker statuses.':rows?.length===1?' I have reconciled this placement and want to mark it Yes.':' I have reconciled these placements and want to mark them Yes.'));
+            label.hidden=!!statusOnly||allVerifiedReady;
             const coverLabel=node('label'),cover=node('input');
             cover.type='checkbox';cover.checked=assignToMe;cover.setAttribute('aria-label','Assign to me');
-            coverLabel.append(cover,document.createTextNode(' Assign to me — change Ops Assigned for the placements I covered'));
-            coverLabel.hidden=!!(statusOnly||edits);
+            coverLabel.append(cover,document.createTextNode(' Assign to me (change Ops Assigned for placements I covered)'));
+            coverLabel.hidden=!needsAssignOption&&!assignToMe;
             const removeLabel=node('label'),removeComments=node('input');removeComments.type='checkbox';removeComments.checked=clearComments;removeComments.setAttribute('aria-label','Remove existing comments when marking Yes');removeLabel.append(removeComments,document.createTextNode(' Remove existing comments when marking Yes'));removeLabel.hidden=true;
             const save=node('button',rows?.length===1?'Confirm update':'Confirm updates'),check=node('button','Check save result'),close=node('button','Cancel');
-            save.type=check.type=close.type='button';check.hidden=true;save.disabled=true;label.hidden=save.hidden=!!statusOnly;
+            save.type=check.type=close.type='button';check.hidden=true;save.disabled=true;save.hidden=!!statusOnly;
             const refresh=node('button','Refresh preview');refresh.type='button';refresh.hidden=true;
             const controls=node('div');controls.className='tracker-write-controls';controls.append(close,refresh,check,save);
             dialog.append(title,intro,status,list,label,coverLabel,removeLabel,controls);document.body.append(dialog);
@@ -266,10 +284,11 @@
                 if(response.tracker)options.updated(response.tracker,context);
                 if(result.state==='complete'){
                     completed=true;
+                    latest=null;recover.hidden=true;
                     const saved=result.results.filter(r=>r.state==='updated'&&r.confirmed).length,already=result.results.filter(r=>r.state==='already_yes'&&r.confirmed).length,other=result.results.length-saved-already;
                     showStatus(result.results.some(r=>typeof r.commentsAfter==='string')?`${result.results.filter(r=>r.confirmed).length} confirmed update${result.results.filter(r=>r.confirmed).length===1?'':'s'} · ${result.results.filter(r=>!r.confirmed).length} skipped or not confirmed.`:`${saved} saved Yes · ${already} already Yes · ${other} skipped or not confirmed.`);
                     options.message(status.textContent,other>0);
-                }else if(result.state==='pending'){showStatus('Save is still in progress. Checking automatically every five seconds. You can close this window and use Check last tracker save later.',true);scheduleCheck();}
+                }else if(result.state==='pending'){showStatus('Save is still in progress. Checking automatically every five seconds. You can close this window and use Check last tracker save under Debug later.',true);scheduleCheck();}
                 else {showStatus('No save receipt is available yet. Checking automatically before another update can be started.',true);scheduleCheck();}
             }
             async function checkResult(){if(closed||working)return;clearTimeout(pollTimer);work(true);showStatus('Checking save result',true);try{receipt(await request('trackerWriteStatus',{requestId},context));}catch(error){if(accessErrors.has(error.code)){showStatus(error.message);close.textContent='Close';}else{showStatus(`${error.message} Checking again automatically.`,true);scheduleCheck();}}finally{work(false);}}
@@ -288,8 +307,8 @@
                         check.hidden=false;
                         showStatus('Google is taking longer than expected. Checking the save receipt',true);
                         work(false);await checkResult();
-                    }else if(error.code==='BUSY_TRY_AGAIN'||/preview expired/i.test(error.message)){check.hidden=true;showStatus(`${error.message} Use Refresh preview when ready.`);refresh.hidden=false;}
-                    else if(accessErrors.has(error.code)){check.hidden=true;showStatus(error.message);}
+                    }else if(error.code==='BUSY_TRY_AGAIN'||/preview expired/i.test(error.message)){latest=null;recover.hidden=true;check.hidden=true;showStatus(`${error.message} Use Refresh preview when ready.`);refresh.hidden=false;}
+                    else if(accessErrors.has(error.code)){latest=null;recover.hidden=true;check.hidden=true;showStatus(error.message);}
                     else {check.hidden=false;showStatus(`${error.message} Checking the save result automatically.`,true);scheduleCheck();}
                 }
                 finally{preview=null;work(false);}
@@ -307,8 +326,14 @@
                         for(const item of commented){const detail=node('li',`${item.dNumber} comment${clearComments?' to remove':''}: ${item.commentsBefore||item.commentPreview||'(existing comment)'}`);list.append(detail);}
                     }
                     const count=preview.results.filter(r=>r.state==='eligible').length;
-                    const expiresAt=new Date(Date.now()+(Number(preview.expiresInSeconds)||120)*1000-10000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
-                    showStatus(`${edits?'Review the live comments and Yes/No changes below.':count?`${count} D number${count===1?'':'s'} will be marked Yes.`:'No new changes are needed. Confirm to sync already-Yes values.'} Confirm before ${expiresAt}, or refresh the preview.`);
+                    const canCommit=preview.results.some(r=>['eligible','already_yes','unchanged'].includes(r.state));
+                    if(!canCommit){
+                        label.hidden=coverLabel.hidden=removeLabel.hidden=true;
+                        showStatus('No rows can be updated. Review the issues below, then refresh the tracker if needed.');
+                    }else{
+                        const expiresAt=new Date(Date.now()+(Number(preview.expiresInSeconds)||120)*1000-10000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
+                        showStatus(`${edits?'Review the live comments and Yes/No changes below.':count?`${count} D number${count===1?'':'s'} will be marked Yes.`:'No new changes are needed. Confirm to sync already-Yes values.'} Confirm before ${expiresAt}, or refresh the preview.`);
+                    }
                     refresh.hidden=false;
                 }
             }catch(error){showStatus(error.code==='BUSY_TRY_AGAIN'?`${error.message} Use Refresh preview to retry.`:error.message);label.hidden=save.hidden=true;refresh.hidden=!!statusOnly||accessErrors.has(error.code);}

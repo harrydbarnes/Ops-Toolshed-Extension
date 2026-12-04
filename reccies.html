@@ -125,15 +125,17 @@
                 <select id="tracker-status" hidden><option value="any">Any</option><option value="outstanding">No</option><option value="reconciled">Yes</option></select>
             </div>
         </div>
-        <div class="status-filter-card"><fieldset class="status-filter"><legend>Prisma status</legend><div class="status-chips">
+        <div class="status-filter-card" id="reccies-prisma-summary-target"><fieldset class="status-filter"><legend>Other filters</legend><div class="status-chips">
             <label><input type="checkbox" data-status="mismatch">Yes in sheet, not in Prisma</label>
             <label><input type="checkbox" data-status="ready">Reconciled in Prisma</label>
             <label><input type="checkbox" data-status="review">Needs attention</label>
             <label><input type="checkbox" data-status="other_location">Other location</label>
+            <label><input type="checkbox" id="filter-note-added" data-note-filter="added">Note added</label>
+            <label><input type="checkbox" id="filter-no-note" data-note-filter="missing">No note added</label>
         </div><p id="filter-hint" class="hint">Matches the tracker status AND any selected Prisma status. Nothing ticked means any Prisma status, including not checked. Uses your latest checks.</p>
         <button id="clear-filters" type="button" class="filter-clear" hidden>Clear filters</button></fieldset></div>
     </section>
-    <div class="checkbar"><p id="summary" role="status" aria-live="polite">Connect a tracker to get started.</p><button id="check-rows" type="button" class="primary" disabled>Verify Reccie Status</button></div>
+    <div class="checkbar"><p id="summary" role="status" aria-live="polite">Connect a tracker to get started.</p><div class="checkbar-verify-row"><button id="check-rows" type="button" class="primary" disabled>Verify Reccie Status</button><button id="stop-verify" type="button" class="stop-verify" hidden><span class="stop-icon" aria-hidden="true"></span><span>Stop</span></button></div></div>
     <div id="post-verify-banner" class="post-verify-banner" hidden>
         <div class="post-verify-banner-inner">
             <div class="post-verify-copy">
@@ -153,24 +155,35 @@
     <p id="message" role="status" aria-live="polite"></p>
     <p id="reccie-results-asof" class="reccie-asof" hidden></p>
     <button id="refresh-tracker" type="button" class="refresh-tracker-inline" hidden>Refresh</button>
-    <div id="multi-select-controls" class="multi-select-controls" hidden>
-        <button id="select-ready-rows" type="button" class="multi-select-ready" hidden>Select ready</button>
-        <button id="toggle-multi-select" type="button" class="multi-select-toggle" aria-pressed="false">Multi-select</button>
+    <div id="reccie-results-actions" class="reccie-results-actions">
+        <button id="open-all-campaigns" type="button" class="reccie-result-action" hidden>Open Campaigns</button>
+        <div id="multi-select-controls" class="multi-select-controls" hidden>
+            <button id="select-ready-rows" type="button" class="multi-select-ready" hidden>Select ready</button>
+            <button id="toggle-multi-select" type="button" class="reccie-result-action" aria-pressed="false">Multi-select</button>
+        </div>
     </div>
     <div id="rows" aria-label="Reccie rows"></div>
-        <button id="last-tracker-save" type="button" hidden>Check last tracker save</button>
     <details id="debug"><summary>Debug</summary>
-        <button id="test-google-connection" type="button">Test Google connection</button>
-        <p class="hint">Private read-only test for Harry’s account. Checks Google identity from the extension background; does not read or update the tracker.</p>
-        <pre id="google-connection-result" role="status" aria-live="polite"></pre>
-        <button id="forget-report" type="button" class="quiet" aria-describedby="forget-hint">Clear saved report data</button>
-        <p id="forget-hint" class="hint">Clears this report’s saved rows, Prisma results, filters and timings from this Chrome profile. The Google Sheet, Prisma and Campaign History stay unchanged.</p>
-
-        <p id="debug-scope" class="hint">The normal verification button uses 8 workers. This slider changes only this debug run. Use the same filters and download each result before starting another run.</p>
-        <label for="debug-workers">Workers: <output id="debug-worker-count" for="debug-workers">8</output></label>
-        <input id="debug-workers" type="range" min="1" max="20" step="1" value="8">
-        <button id="debug-run" type="button" aria-describedby="debug-scope" disabled>Run</button>
-        <details id="timing-details" hidden><summary>Verification timings</summary><p class="hint">Local diagnostics for the latest run. Request durations overlap when campaigns run concurrently. No timing data is sent elsewhere.</p><button id="download-timings" type="button" disabled>Download timings (.md)</button> <button id="copy-timings" type="button" disabled>Copy text</button><div id="copy-timings-status" role="status" class="hint"></div><pre id="timing-report"></pre></details>
+        <div class="debug-save-row">
+            <button id="last-tracker-save" type="button" aria-describedby="last-tracker-save-hint" hidden>Check last tracker save</button>
+            <p id="last-tracker-save-hint" class="hint">Checks the status of your last incomplete or interrupted tracker save without resending any edits.</p>
+        </div>
+        <div class="debug-section">
+            <button id="test-google-connection" type="button">Test Google connection</button>
+            <p class="hint">Read-only check of your signed-in Google identity. Does not read or edit the tracker.</p>
+            <pre id="google-connection-result" role="status" aria-live="polite"></pre>
+        </div>
+        <div class="debug-section">
+            <button id="forget-report" type="button" aria-describedby="forget-hint">Clear saved report data</button>
+            <p id="forget-hint" class="hint">Clears saved rows, Prisma results, filters, and timings from this Chrome profile only. The Google Sheet, Prisma, and Campaign History are untouched.</p>
+        </div>
+        <div class="debug-section">
+            <p id="debug-scope" class="hint">Normal verification uses 8 workers. Use this slider to test a different concurrency for one run.</p>
+            <label for="debug-workers">Workers: <output id="debug-worker-count" for="debug-workers">8</output></label>
+            <input id="debug-workers" type="range" min="1" max="20" step="1" value="8">
+            <button id="debug-run" type="button" aria-describedby="debug-scope" disabled>Run</button>
+        </div>
+        <details id="timing-details" hidden><summary>Verification timings</summary><p class="hint">Local diagnostics for the latest run (never sent externally). Concurrent requests overlap.</p><button id="download-timings" type="button" disabled>Download timings (.md)</button> <button id="copy-timings" type="button" disabled>Copy text</button><div id="copy-timings-status" role="status" class="hint"></div><pre id="timing-report"></pre></details>
     </details>
 </main>
 <div id="multi-select-bar" class="multi-select-bar" hidden>
@@ -186,6 +199,6 @@
 <div id="status-option-tooltip" class="reccie-verification-tooltip" role="tooltip" hidden></div>
 <div id="verification-scope" class="reccie-verification-tooltip" role="tooltip" hidden>Checks rows matching your current filters, including rows below “Show more”.</div>
 <div id="reccies-toast" class="reccies-toast" role="status" aria-live="polite" hidden></div>
-<script src="extension-page-gate.js" data-scripts="reccie-writer-mode.js,search-highlight.js,reccie-core.js,reccie-status.js,reccies-ui.js,reccie-writes-ui.js,reccies.js"></script>
+<script src="extension-page-gate.js" data-scripts="build-info.js,reccie-writer-mode.js,search-highlight.js,reccie-core.js,reccie-status.js,reccies-ui.js,reccie-writes-ui.js,reccies.js"></script>
 </body>
 </html>

@@ -185,6 +185,22 @@ only the latest report is retained. Worker selection and Run are disabled while
 checking. Run is also disabled when no matching rows are available or the report
 month needs refreshing. The slider defaults to eight when reopening the page.
 
+The report separates Prisma campaign lookup and Actualise requests, worker queue
+time, returned record counts, local record matching, and saving results in Chrome.
+Google Sheet refresh timing separates the header wait, CSV download, parsing and
+preserving earlier checks. Chrome retains up to 20 recent tracker writer
+operations. The copied or downloaded Markdown includes entries for the same
+report mode and month, including automatic and manual previews, commits and
+receipt checks. These entries record counts and timings without copying tracker
+row contents or writer credentials.
+
+For a performance comparison, repeat the same report month and filters at
+different worker counts. Compare end-to-end time, failed rows, header latency and
+how many Prisma requests were in flight, and note whether the Sheet was fetched
+or already fresh. Header latency measures what the extension waited for. Browser
+network and server-reported timings are included when available, so a timeout
+without that breakdown still cannot distinguish server work from network delays.
+
 The original full query was successfully run in the installed extension service-worker
 Console for September 2026. A campaign that was not open returned nine rows and the
 expected reconciled/successful D number. The Google CSV endpoint returned the report

@@ -3,12 +3,13 @@
     const core = window.reccieCore, $ = id => document.getElementById(id);
     const SHEET_AUTO_SYNC_STALE_MS = 5 * 60 * 1000;
     let tracker = null, busy = false, verifying = false, cancelRequested = false, limit = 40, latestTiming = null, mode = 'main', mainMonth = '';
+    let openingCampaigns = false;
     let pendingTrackerSave = false, postVerifyBannerVisible = false, multiSelectMode = false;
     const selectedSourceRows = new Set();
     const exitMultiSelect = () => { multiSelectMode = false; selectedSourceRows.clear(); };
     const readyToMarkRows = () => shownRows().filter(row => !row.issue && row.reccied.trim().toLowerCase() !== 'yes' && tracker?.checks?.[row.sourceRow]?.state === 'ready');
     const manualWrites = window.reccieManualWrites?.create({
-        context:()=>({tracker,mode,month:$('report-month').value}),busy:()=>busy,setBusy,message,
+        context:()=>({tracker,mode,month:$('report-month').value,person:$('person').value}),busy:()=>busy,setBusy,message,
         updated:(saved,context)=>{if(mode===context.mode&&$('report-month').value===context.month){tracker=saved;render();}}
     });
     const observed = () => tracker?.source?.type === 'automatic' || mode === 'automatic';
@@ -143,11 +144,19 @@
         const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
         details.scrollIntoView?.({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'end' });
     }
-    function setDisclosureOpen(details, open) {
+    const isDisclosureOpen = details => {
+        const state = disclosureStates.get(details);
+        return state?.animating ? Boolean(state.targetOpen) : Boolean(details?.open);
+    };
+    function setDisclosureOpen(details, open, immediate = false) {
+        if (details?.id === 'debug' && open) {
+            const timings = $('timing-details');
+            if (timings && !timings.hidden) setDisclosureOpen(timings, true, true);
+        }
         const state = disclosureStates.get(details);
         if (!state) { details.open = open; return; }
-        if (!state.animating && details.open === open) return;
-        if (state.animating && state.targetOpen === open) return;
+        if (!state.animating && details.open === open && (!immediate || (!state.content.style.height && !state.content.style.opacity))) return;
+        if (!immediate && state.animating && state.targetOpen === open) return;
 
         if (state.frame) window.cancelAnimationFrame(state.frame);
         if (state.timer) window.clearTimeout(state.timer);
@@ -157,6 +166,16 @@
         state.transitionEnd = null;
         const token = ++state.token;
         const content = state.content;
+        if (immediate || window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) {
+            details.classList.toggle('reccie-is-open', open);
+            details.open = open;
+            content.style.height = '';
+            content.style.opacity = '';
+            state.animating = false;
+            state.targetOpen = null;
+            if (!immediate && open) revealDebugSection(details);
+            return;
+        }
         const currentHeight = content.getBoundingClientRect().height;
         const currentOpacity = open && !details.open ? '0' : window.getComputedStyle(content).opacity;
         content.style.height = `${currentHeight}px`;
@@ -164,18 +183,6 @@
         details.classList.toggle('reccie-is-open', open);
         if (open) details.open = true;
         void content.offsetHeight;
-
-        if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) {
-            details.open = open;
-            content.style.height = '';
-            content.style.opacity = '';
-            state.animating = false;
-            state.targetOpen = null;
-            state.frame = 0;
-            state.timer = 0;
-            if (open) revealDebugSection(details);
-            return;
-        }
 
         state.animating = true;
         state.targetOpen = open;
@@ -212,8 +219,7 @@
         const details = summary?.parentElement;
         if (!details || !disclosureStates.has(details)) return;
         event.preventDefault();
-        const state = disclosureStates.get(details);
-        setDisclosureOpen(details, state.animating ? !state.targetOpen : !details.open);
+        setDisclosureOpen(details, !isDisclosureOpen(details));
     });
     const highlighted = (tag, value, className) => {
         const node = text(tag, '', className);
@@ -226,19 +232,96 @@
         status.classList.toggle('is-verifying', verifying);
         window.reccieStatus.render(status, value, verifying);
     }
+    function reportWithWriterTimings(report) {
+        if (!report) return null;
+        const selection = report.selection;
+        const writerOperations = recentWriterTimings.filter(operation =>
+            operation.mode === selection?.mode && operation.month === selection?.reportMonth);
+        const performanceSummary = report.performanceSummary || (report.campaignsDetail ? summarizeVerification([report]) : undefined);
+        return {
+            ...report,
+            ...(performanceSummary ? { performanceSummary } : {}),
+            ...(writerOperations.length ? { recentWriterOperations: writerOperations } : {})
+        };
+    }
     function showTiming(report) {
         latestTiming = report || null;
-        $('timing-details').hidden = !report;
+        const details = $('timing-details');
+        details.hidden = !report;
+        if (report && isDisclosureOpen($('debug'))) setDisclosureOpen(details, true, true);
+        else if (!report) setDisclosureOpen(details, false, true);
         $('download-timings').disabled = !report;
         $('copy-timings').disabled = !report;
         $('copy-timings-status').textContent = '';
         $('timing-report').textContent = report ? JSON.stringify(report, null, 2) : '';
     }
+    let recentWriterTimings = [];
+    chrome.storage.local.get('reccieWriterTimings').then(({reccieWriterTimings}) => {
+        if (Array.isArray(reccieWriterTimings)) recentWriterTimings = reccieWriterTimings;
+    }).catch(() => {});
+    function summarizeVerification(batches) {
+        const campaigns = batches.flatMap(batch => batch.campaignsDetail);
+        const requests = campaigns.flatMap(campaign => campaign.requests);
+        const sample = (items, field) => {
+            const values = items.map(item => item[field]).filter(Number.isFinite).sort((a,b) => a-b);
+            if (!values.length) return null;
+            return {samples:values.length, p50:values[Math.ceil(values.length*.5)-1],
+                p95:values[Math.ceil(values.length*.95)-1], max:values.at(-1)};
+        };
+        const byPhase = Object.fromEntries(['lookup','grid'].map(phase => {
+            const calls = requests.filter(request => request.phase === phase);
+            return [phase, {requests:calls.length, failed:calls.filter(call => !call.ok).length,
+                awaitingHeadersTimeouts:calls.filter(call => call.timeoutPhase === 'awaiting-headers').length,
+                readingBodyTimeouts:calls.filter(call => call.timeoutPhase === 'reading-body').length,
+                browserTimingSamples:calls.filter(call => call.browserTiming).length,
+                peakActiveRequests:calls.reduce((peak,call) => Math.max(peak,call.activeRequestsAtStart || 0),0),
+                peakActiveGrids:calls.reduce((peak,call) => Math.max(peak,call.activeGridsAtStart || 0),0),
+                headersMs:sample(calls,'headersMs'), afterHeadersMs:sample(calls,'afterHeadersMs')}];
+        }));
+        return {campaignMonths:campaigns.length, queueMs:sample(campaigns,'queueMs'),
+            returnedRecords:campaigns.reduce((sum,campaign) => sum+(campaign.returnedRecords || 0),0), byPhase};
+    }
     function timingMarkdown() {
+        const enriched = reportWithWriterTimings(latestTiming);
+        const summary = enriched?.performanceSummary;
+        const sync = enriched?.sheetSync;
+        const batches = Array.isArray(enriched?.batches) ? enriched.batches : [];
+        const writerOperations = enriched?.recentWriterOperations || [];
+        const overviewLines = [];
+        if (Number.isFinite(enriched?.totalMs)) {
+            overviewLines.push(`- Total run: ${enriched.totalWithSheetSyncMs ?? enriched.totalMs} ms (${enriched.totalMs} ms check, outcome: ${enriched.outcome || 'unknown'}).`);
+        }
+        if (sync) {
+            if (sync.attempted) {
+                const bg = sync.background;
+                const bgDetail = bg ? ` (fetch ${bg.fetchMs ?? 0} ms, parse ${bg.parseMs ?? 0} ms, store ${bg.storageMs ?? 0} ms)` : '';
+                overviewLines.push(`- Google Sheet sync: ${sync.ok ? 'refreshed' : 'failed'} in ${sync.durationMs} ms${bgDetail}.`);
+            } else {
+                overviewLines.push(`- Google Sheet sync: skipped (${sync.skippedReason || 'none'}).`);
+            }
+        }
+        if (summary) {
+            for (const phase of ['lookup', 'grid']) {
+                const item = summary.byPhase[phase];
+                overviewLines.push(`- Prisma ${phase}: ${item.requests} requests, ${item.failed} failed, ${item.awaitingHeadersTimeouts} timed out awaiting headers${item.headersMs ? `, p50 ${item.headersMs.p50} ms / p95 ${item.headersMs.p95} ms to headers (${item.headersMs.samples} responses)` : ''}.`);
+            }
+        }
+        if (batches.length) {
+            const matchMs = batches.flatMap(b => b.campaignsDetail || []).reduce((sum, c) => sum + (c.extractAndMatchMs || 0), 0);
+            const storageMs = batches.reduce((sum, b) => sum + (b.storageMs || 0), 0);
+            const autoMs = batches.reduce((sum, b) => sum + (b.automaticUpdatesMs || 0), 0);
+            overviewLines.push(`- Local processing: matching ${matchMs} ms, storage ${storageMs} ms, automatic saves ${autoMs} ms.`);
+        }
+        if (writerOperations.length) {
+            const failedWrites = writerOperations.filter(op => op.outcome === 'error').length;
+            const maxWriteMs = writerOperations.reduce((max, op) => Math.max(max, op.totalMs || 0), 0);
+            overviewLines.push(`- Recent tracker writes: ${writerOperations.length} operations (${failedWrites} failed, max ${maxWriteMs} ms).`);
+        }
+        const overview = overviewLines.length ? overviewLines.join('\n') + '\n\n' : '';
         return '# Reccie verification timings\n\n' +
                 `Method: ${latestTiming.method?.label || `${latestTiming.concurrency} concurrent campaign checks (legacy report)`}${latestTiming.methodConfirmed === false ? ' — NOT CONFIRMED by background worker' : ''}\n\n` +
-                'Local diagnostics. Prisma verification is read-only; trackerUpdates records any enabled automatic saves. Request durations overlap when campaigns run concurrently.\n\n' +
-                '```json\n' + JSON.stringify(latestTiming, null, 2) + '\n```\n';
+                'Local diagnostics. Requests can overlap. Header latency is client-observed. Browser network phases and response IDs are included only when available. Percentiles exclude timeouts without a header response.\n\n' +
+                overview + '```json\n' + JSON.stringify(enriched, null, 2) + '\n```\n';
     }
     $('copy-timings').addEventListener('click', async () => {
         const report = latestTiming;
@@ -266,6 +349,7 @@
     });
     function setBusy(value) {
         busy = value;
+        $('open-all-campaigns').disabled = value || openingCampaigns;
         ['refresh-sheet', 'csv-file', 'report-month', 'sheet-url', 'forget-report', 'assignment', 'person', 'search', 'show-by', 'tracker-status', 'show-progress-bars', 'post-verify-mark', 'post-verify-dismiss', 'retry-failed-rows', 'toggle-multi-select', 'select-ready-rows', 'multi-select-clear', 'multi-select-note'].forEach(id => { if ($(id)) $(id).disabled = value; });
         if ($('multi-select-mark')) $('multi-select-mark').disabled = value || selectedSourceRows.size > 100;
         document.querySelectorAll('[name=mode]').forEach(input => { input.disabled = value; });
@@ -274,12 +358,16 @@
         $('forget-report').disabled = value || !tracker;
         $('report-month').disabled = value || mode !== 'main';
         $('tracker-status').disabled = value || observed();
-        const canVerify = !value && Boolean(shownRows().length) && tracker?.month === $('report-month').value;
-        $('check-rows').disabled = verifying ? cancelRequested : !canVerify;
+        $('check-rows').disabled = value || !shownRows().length || tracker?.month !== $('report-month').value;
+        if ($('stop-verify')) {
+            $('stop-verify').hidden = !verifying;
+            $('stop-verify').disabled = !verifying || cancelRequested;
+        }
         statusInputs().forEach(input => { input.disabled = value; });
+        noteFilterInputs.forEach(input => { input.disabled = value; });
         $('clear-filters').disabled = value;
         $('debug-workers').disabled = value;
-        $('debug-run').disabled = !canVerify;
+        $('debug-run').disabled = $('check-rows').disabled;
         document.querySelectorAll('.tracker-mark-yes,.tracker-note').forEach(button=>{button.disabled=value;});
         segmentBindings.forEach(sync=>sync());
         window.reccieUi?.updateFilters();
@@ -289,9 +377,10 @@
         const selectedMode=mode,month=$('report-month').value,key=core.trackerKey(mode,month),expectedRevision=tracker?.revision;
         try{const saved=(await chrome.storage.local.get(key))[key];if(!busy&&mode===selectedMode&&$('report-month').value===month&&tracker?.revision===expectedRevision&&saved?.month===month&&saved.revision!==expectedRevision){tracker=saved;people();render();}}catch(_){/* Keep the current view if local storage is temporarily unavailable. */}
     }
-    async function send(operation, args = {}) {
+    async function send(operation, args = {}, diagnostics) {
         const context = mode === 'main' ? {} : {mode, month:$('report-month').value};
         const response = await chrome.runtime.sendMessage({ action: 'reccies', operation, ...context, ...args });
+        if (diagnostics && response?.readTiming) diagnostics.background = response.readTiming;
         if (response?.status !== 'success') throw new Error(response?.message || 'Could not reach Ops Toolshed. Reload the extension and try again.');
         tracker = response.tracker || null;
         return tracker;
@@ -313,6 +402,8 @@
     }
     const statusInputs = () => [...document.querySelectorAll('[data-status]')];
     const selectedStatuses = () => statusInputs().filter(input => input.checked).map(input => input.dataset.status);
+    const noteFilterInputs = [...document.querySelectorAll('[data-note-filter]')];
+    const selectedNoteFilter = () => observed() ? '' : noteFilterInputs.find(input => input.checked)?.dataset.noteFilter || '';
     function matchesStatus(row, status) {
         const result = tracker.checks?.[row.sourceRow];
         if (status === 'mismatch') return !!trackerMismatch(row, result);
@@ -323,8 +414,13 @@
     }
     function shownRows() {
         const search = $('search').value.trim().toLowerCase(), statuses = selectedStatuses(), trackerStatus = $('tracker-status').value;
+        const noteFilter = selectedNoteFilter();
         return myRows().filter(row => (trackerStatus === 'any' || (row.reccied.toLowerCase() === 'yes') === (trackerStatus === 'reconciled')) && (!statuses.length || statuses.some(status => matchesStatus(row, status))) &&
+            (!noteFilter || Boolean(row.comments?.trim()) === (noteFilter === 'added')) &&
             (!search || [row.dNumber,row.campaignId,row.campaignName,row.client,row.supplier,row.order].some(value => value.toLowerCase().includes(search))));
+    }
+    function campaignUrls(rows) {
+        return campaignGroups(rows).map(([row]) => core.campaignUrl(row)).filter(Boolean);
     }
     const counted = (number, singular, plural = `${singular}s`) => `${number} ${number === 1 ? singular : plural}`;
     function rowCount(rows, grouped = $('show-by').value === 'campaign') {
@@ -400,17 +496,21 @@
         if (preferred === '__all__' || saved) $('person').value = saved || preferred;
     }
     async function savePreferences() {
-        await chrome.storage.local.set({ [storageKey('preferences')]: { person: $('person').value, assignment: $('assignment').value, showBy: $('show-by').value, trackerStatus: $('tracker-status').value, statuses: selectedStatuses(), search: $('search').value } });
+        await chrome.storage.local.set({ [storageKey('preferences')]: { person: $('person').value, assignment: $('assignment').value, showBy: $('show-by').value, trackerStatus: $('tracker-status').value, statuses: selectedStatuses(), noteFilter: selectedNoteFilter(), search: $('search').value } });
     }
     function render() {
-        const key = JSON.stringify([mode, $('report-month').value, $('show-by').value, $('tracker-status').value, selectedStatuses(), $('person').value, $('assignment').value]);
+        const key = JSON.stringify([mode, $('report-month').value, $('show-by').value, $('tracker-status').value, selectedStatuses(), selectedNoteFilter(), $('person').value, $('assignment').value]);
         if (window.reccieUi?.transitionContent(renderContent, key)) return;
         renderContent();
     }
     function renderContent() {
         renderMode();
         manualWrites?.refresh();
-        const shown = shownRows(), mine = myRows();
+        const shown = shownRows();
+        const campaignCount = campaignUrls(shown).length;
+        const openAll = $('open-all-campaigns');
+        openAll.hidden = campaignCount === 0;
+        openAll.textContent = `Open Campaigns (${campaignCount})`;
         const grouped = $('show-by').value === 'campaign';
         const entries = grouped ? campaignGroups(shown) : shown;
         const canWrite = Boolean(manualWrites?.available() && !observed());
@@ -426,10 +526,10 @@
                 const automatic = $('auto-mark-tracker').checked;
                 $('post-verify-mark').hidden = pendingTrackerSave;
                 $('post-verify-banner').querySelector('.post-verify-sub').textContent = pendingTrackerSave
-                    ? 'Tracker save pending. Refresh the tracker before trying again.'
+                    ? 'Save still in progress. Refresh before trying again.'
                     : automatic
-                        ? 'Still marked No. Check the assignment, duplicate rows or any save error before confirming manually.'
-                        : 'Only includes rows marked No in the tracker and verified Reconciled in Prisma.';
+                        ? 'Still marked No in the tracker. Click to review and update.'
+                        : 'Ready to mark Yes in the tracker.';
                 $('post-verify-title').textContent = `${ready.length} verified ready in Prisma`;
                 $('post-verify-mark').textContent = ready.length > 100 ? 'Mark first 100 as Yes' : `Mark ${ready.length} as Yes`;
             }
@@ -454,11 +554,12 @@
         renderProgressBars();
         $('source-status').textContent = tracker ? `${tracker.rows.length.toLocaleString()} rows · Report ${tracker.month} · Read ${dateLabel(tracker.importedAt)} · ${tracker.source.type === 'google' ? 'Google Sheet' : 'CSV snapshot'}` : 'No tracker loaded. Tracker data and check results are stored locally in this Chrome profile.';
         if (observed() && tracker) $('source-status').textContent = `Visited campaigns · ${tracker.month} · ${tracker.rows.length} placements · Read ${dateLabel(tracker.importedAt)}${tracker.source.fallback ? ' · Early Recs fallback' : ''}. Open Campaign coverage for limitations and failures.`;
-        $('summary').textContent = tracker ? (!$('person').value ? 'Filter by name, group or buyer to see reccies below' : `${rowCount(shown, grouped)} shown · ${mine.length} assigned · ${mine.filter(row => row.reccied.toLowerCase() !== 'yes').length} not marked Yes`) : 'Connect a tracker to get started.';
-        if (observed()) $('summary').textContent = `${rowCount(shown, grouped)} shown · ${mine.length} discovered; assignment unknown`;
+        $('summary').textContent = observed() || (tracker && $('person').value)
+            ? `${counted(shown.length, 'D number')} shown`
+            : tracker ? 'Filter by name, group or buyer to see reccies below' : 'Connect a tracker to get started.';
         const list = $('rows'); list.replaceChildren();
-        $('clear-filters').hidden = $('tracker-status').value === 'any' && !selectedStatuses().length && !$('search').value.trim();
-        statusInputs().forEach(input => input.closest('label').classList.toggle('is-selected', input.checked));
+        $('clear-filters').hidden = $('tracker-status').value === 'any' && !selectedStatuses().length && !selectedNoteFilter() && !$('search').value.trim();
+        [...statusInputs(), ...noteFilterInputs].forEach(input => input.closest('label').classList.toggle('is-selected', input.checked));
         if (!shown.length) list.append(text('p', !tracker ? (mode === 'automatic' ? 'Discover placements from your locally recorded campaign visits to start.' : 'Read a Google Sheet or import a CSV to start.') : !observed() && !$('person').value ? 'Select your assignment and name above.' : selectedStatuses().length === 1 && selectedStatuses()[0] === 'mismatch' ? 'No confirmed mismatches match these filters. Select Reconciled and verify to check tracker-Yes rows. Unchecked, failed and review items are not included here.' : 'No rows match these filters. Clear filters to see all your assignments.', 'empty'));
         entries.slice(0, limit).forEach(entry => {
             const row = grouped ? entry[0] : entry;
@@ -708,8 +809,16 @@
         }
         input.addEventListener('change', () => { limit = 40; render(); savePreferences().catch(error => message(error.message, true)); });
     });
+    noteFilterInputs.forEach(input => {
+        input.addEventListener('change', () => {
+            if (input.checked) noteFilterInputs.forEach(other => { if (other !== input) other.checked = false; });
+            limit = 40;
+            render();
+            savePreferences().catch(error => message(error.message, true));
+        });
+    });
     $('clear-filters').addEventListener('click', () => {
-        statusInputs().forEach(input => { input.checked = false; });
+        [...statusInputs(), ...noteFilterInputs].forEach(input => { input.checked = false; });
         $('tracker-status').value = 'any'; $('search').value = ''; limit = 40; render(); savePreferences().catch(error => message(error.message, true));
     });
     $('report-month').addEventListener('change', () => { render(); if (tracker && tracker.month !== $('report-month').value) message('Read or import the report again to use this month.'); });
@@ -734,6 +843,10 @@
             $('check-rows').classList.remove('is-verifying', 'is-cancelling');
             $('check-rows').textContent = 'Verify Reccie Status';
             $('check-rows').setAttribute('aria-busy', 'false');
+            if ($('stop-verify')) {
+                $('stop-verify').hidden = true;
+                $('stop-verify').disabled = true;
+            }
         }
         try {
             const key = core.trackerKey(mode, $('report-month').value);
@@ -745,15 +858,16 @@
             }
             if (tracker?.source?.type === 'google' && tracker?.source?.url) {
                 const importedAtMs = Date.parse(tracker.importedAt || '');
+                if (Number.isFinite(importedAtMs)) sheetSync.reportAgeMs = Math.max(0, Date.now() - importedAtMs);
                 const sheetStale = !Number.isFinite(importedAtMs) || (Date.now() - importedAtMs) >= SHEET_AUTO_SYNC_STALE_MS;
                 if (sheetStale) {
                     sheetSync.attempted = true;
                     const syncStarted = performance.now();
                     $('check-rows').setAttribute('aria-busy', 'true');
                     $('check-rows').classList.add('is-verifying');
-                    $('check-rows').innerHTML = '<span class="button-spinner" aria-hidden="true"></span><span>Syncing sheet… · Click to stop</span>';
+                    $('check-rows').innerHTML = '<span class="button-spinner" aria-hidden="true"></span><span>Syncing sheet</span>';
                     try {
-                        await send('refresh', { url: tracker.source.url, month: $('report-month').value, preserveChecks: true });
+                        await send('refresh', { url: tracker.source.url, month: $('report-month').value, preserveChecks: true }, sheetSync);
                         sheetSync.ok = true;
                         sheetSync.durationMs = Math.round(performance.now() - syncStarted);
                         people();
@@ -806,12 +920,13 @@
         }
         finishBatch();
         const started = performance.now();
-        const timing = { method, methodConfirmed: false, selection: { mode, source: tracker?.source?.type, trackerRevision: revision, reportMonth: tracker?.month,
-            person: $('person').value, assignment: $('assignment').value, showBy: $('show-by').value, trackerStatus: $('tracker-status').value, statuses: selectedStatuses(), search: $('search').value,
+        const timing = { diagnosticsVersion:2, extensionVersion:chrome.runtime.getManifest?.()?.version, build:window.buildInfo,
+            chromeMajor:navigator.userAgent.match(/\bChrome\/(\d+)/)?.[1], method, methodConfirmed: false, selection: { mode, source: tracker?.source?.type, trackerRevision: revision, reportMonth: tracker?.month,
+            person: $('person').value, assignment: $('assignment').value, showBy: $('show-by').value, trackerStatus: $('tracker-status').value, statuses: selectedStatuses(), noteFilter: selectedNoteFilter(), search: $('search').value,
             rowIds: selected.map(row => row.sourceRow).sort((a,b) => a-b) },
             startedAt: new Date().toISOString(), sheetSync, selectedRows: selected.length,
             plannedBatches: batches.length, completedBatches: 0, totalMs: 0, totalWithSheetSyncMs: 0, requests: 0,
-            concurrency: method.concurrency, cacheHits: 0, retries: 0, outcome: 'running', batches: [], trackerUpdates: [] };
+            concurrency: method.concurrency, cacheHits: 0, retries: 0, outcome: 'running', batches: [], batchRoundTrips:[], trackerUpdates: [] };
         showTiming(null);
         setBusy(true);
         $('check-rows').setAttribute('aria-busy', 'true');
@@ -821,11 +936,18 @@
             for (let i = 0; i < batches.length; i++) {
                 if (cancelRequested) break;
                 const batchLabel = batches.length > 1
-                    ? `Verifying batch ${i + 1} of ${batches.length} (${batches[i].length} rows)… · Click to stop`
-                    : `Verifying ${batches[i].length} ${batches[i].length === 1 ? 'row' : 'rows'}… · Click to stop`;
+                    ? `Verifying batch ${i + 1} of ${batches.length} (${batches[i].length} rows)`
+                    : `Verifying ${batches[i].length} ${batches[i].length === 1 ? 'row' : 'rows'}`;
                 $('check-rows').innerHTML = `<span class="button-spinner" aria-hidden="true"></span><span>${batchLabel}</span>`;
                 message(`Verifying filtered rows · ${batches[i].length} ${batches[i].length === 1 ? 'row' : 'rows'} · ${method.concurrency} campaigns at once${batches.length > 1 ? ` · batch ${i + 1} of ${batches.length}` : ''}`, false, true);
-                await send('check', { revision:tracker.revision, rowIds: batches[i], method: method.id }); render();
+                const sentAt = performance.now();
+                const batchTiming = {batch:i+1, rows:batches[i].length};
+                timing.batchRoundTrips.push(batchTiming);
+                try { await send('check', {revision:tracker.revision, rowIds:batches[i], method:method.id}); }
+                finally { batchTiming.messageMs = Math.round(performance.now() - sentAt); }
+                const renderStarted = performance.now();
+                render();
+                batchTiming.renderCallMs = Math.round(performance.now() - renderStarted);
                 if(tracker.lastAutoUpdate)timing.trackerUpdates.push(tracker.lastAutoUpdate);
                 timing.completedBatches++;
                 if (tracker.lastCheckTiming) {
@@ -868,6 +990,7 @@
             $('rows').setAttribute('aria-busy', 'false');
             timing.totalMs = Math.round(performance.now() - started);
             timing.totalWithSheetSyncMs = Math.round(performance.now() - clickStarted);
+            timing.performanceSummary = summarizeVerification(timing.batches);
             showTiming(timing);
             setBusy(false);
             try { await chrome.storage.local.set({ [storageKey('timing')]: { revision: tracker?.revision, report: timing } }); }
@@ -885,6 +1008,7 @@
             $('tracker-status').value = ['any','outstanding','reconciled'].includes(prefs.trackerStatus) ? prefs.trackerStatus : legacyTracker;
             const statuses = !prefs.trackerStatus && bothTrackerStatuses ? [] : previousStatuses;
             statusInputs().forEach(input => { input.checked = statuses.includes(input.dataset.status); });
+            noteFilterInputs.forEach(input => { input.checked = input.dataset.noteFilter === prefs.noteFilter; });
         if (observed()) { $('tracker-status').value='any'; statusInputs().find(input=>input.dataset.status==='mismatch').checked=false; }
     }
     function updateModeBadge() {
@@ -905,6 +1029,11 @@
     }
     function renderMode() {
         hideVerificationTooltip();
+        const noticeContext = `${mode}/${tracker?.source?.type}/${tracker?.month}`;
+        if (noticeContext !== automationNoticeContext) {
+            automationNoticeContext = noticeContext;
+            if (currentAutomationResult?.kind === 'missing-main-booking') showAutomationResult(currentAutomationResult);
+        }
         const automatic = observed();
         const person=$('person').value;
         $('all-names-hint').hidden=automatic || person!=='__all__';
@@ -947,8 +1076,9 @@
         $('assignment-fields').hidden = automatic;
         $('tracker-status-control').hidden = automatic;
         statusInputs().find(input=>input.dataset.status==='mismatch').closest('label').hidden=automatic;
+        noteFilterInputs.forEach(input => { input.closest('label').hidden = automatic; });
         if (automatic) { $('tracker-status').value='any'; statusInputs().find(input=>input.dataset.status==='mismatch').checked=false; }
-        $('filter-hint').textContent = automatic ? 'Any selected Prisma status matches. Nothing ticked shows all discovered placements, including failed checks.' : 'Tracker Reccie status combines with selected Prisma statuses. Any includes all tracker values; no Prisma selection includes unchecked rows.';
+        $('filter-hint').textContent = automatic ? 'Any selected Prisma status matches. Nothing ticked shows all discovered placements, including failed checks.' : 'The note filter combines with tracker status and any selected Prisma status. With no Prisma status selected, unchecked rows are included.';
         const source=tracker?.source;
         $('coverage-details').hidden = !source || (!automatic && mode !== 'early');
         const coverage=$('coverage-issues'); coverage.replaceChildren();
@@ -989,17 +1119,13 @@
         catch(error) {message(error.message,true);}
         finally {setBusy(false);}
     });
-    $('check-rows').addEventListener('click', () => {
-        if (verifying) {
-            if (cancelRequested) return;
-            cancelRequested = true;
-            $('check-rows').classList.add('is-cancelling');
-            $('check-rows').disabled = true;
-            $('check-rows').innerHTML = '<span class="button-spinner" aria-hidden="true"></span><span>Stopping…</span>';
-            message('Stopping verification after current step…', false, true);
-            return;
-        }
-        verifyRows();
+    $('check-rows').addEventListener('click', () => verifyRows());
+    $('stop-verify')?.addEventListener('click', () => {
+        if (!verifying || cancelRequested) return;
+        cancelRequested = true;
+        $('stop-verify').disabled = true;
+        $('check-rows').innerHTML = '<span class="button-spinner" aria-hidden="true"></span><span>Stopping</span>';
+        message('Stopping verification after current step…', false, true);
     });
     $('retry-failed-rows')?.addEventListener('click', () => {
         const failed = shownRows().filter(r => !r.issue && tracker?.checks?.[r.sourceRow]?.state === 'error');
@@ -1007,6 +1133,19 @@
     });
     $('post-verify-mark')?.addEventListener('click', () => manualWrites?.markYes(readyToMarkRows().slice(0, 100)));
     $('post-verify-dismiss')?.addEventListener('click', () => { postVerifyBannerVisible = false; renderContent(); });
+    $('open-all-campaigns').addEventListener('click', async () => {
+        const urls = campaignUrls(shownRows());
+        openingCampaigns = true;
+        $('open-all-campaigns').disabled = true;
+        try {
+            const results = await Promise.allSettled(urls.map(async url => chrome.tabs.create({ url, active: false })));
+            const failed = results.filter(result => result.status === 'rejected').length;
+            if (failed) message(`Could not open ${failed} of ${counted(urls.length, 'campaign')} in Prisma.`, true);
+        } finally {
+            openingCampaigns = false;
+            $('open-all-campaigns').disabled = busy;
+        }
+    });
     $('toggle-multi-select')?.addEventListener('click', () => {
         if (multiSelectMode) exitMultiSelect();
         else multiSelectMode = true;
@@ -1092,19 +1231,38 @@
         catch(error) { $('show-progress-bars').checked=!enabled; renderProgressBars(); message(error.message,true); showToast(error.message, true); }
     });
     let dismissedAutomationResult = null, currentAutomationResult = null, automationResultVersion = 0, noticeTimer = null;
+    let automationNoticeContext, scheduledNoticeTimer;
+    let financialJobs = {}, financialJobsChanged = false;
     const automationResultKey = result => JSON.stringify(result);
+    const isQueueNotice = result => result?.state === 'scheduled' || result?.state === 'waiting';
+    function hasQueuedJob(result) {
+        return Number.isFinite(result.due) && Object.values(financialJobs).some(job =>
+            job.campaignId === result.campaignId && job.due === result.due &&
+            (!result.months || result.months.includes(job.month)));
+    }
     function showAutomationResult(result){
-        if(!result)return;
         clearTimeout(noticeTimer);
+        clearTimeout(scheduledNoticeTimer);
         currentAutomationResult = result;
+        const missingBooking = result?.kind === 'missing-main-booking';
+        if (!result || result.state === 'skipped' || result.message === 'No matching assigned rows in a connected tracker report.' ||
+            (isQueueNotice(result) && !hasQueuedJob(result)) ||
+            (missingBooking && (mode !== 'main' || tracker?.source?.type !== 'google' || tracker.month !== result.month))) {
+            $('background-progress').hidden = true;
+            return;
+        }
         const resultKey = automationResultKey(result);
         if (resultKey === dismissedAutomationResult) { $('background-progress').hidden = true; return; }
         const active=['checking','saving','recovering'].includes(result.state);
-        const header=`Background Reccies · ${result.campaignId||'tracker update'} · ${result.state}`;
+        const dueIn = result.state === 'scheduled' && Number.isFinite(result.due) ? result.due - Date.now() : null;
+        const overdue = dueIn !== null && dueIn <= 0;
+        const status = overdue || result.state === 'waiting' ? 'Waiting to start' : result.state;
+        const header=`Background Reccies · ${result.campaignId||'tracker update'}${missingBooking ? '' : ` · ${status}`}`;
         const detail=[
-            result.message||'',
-            result.due?`due ${new Date(result.due).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}`:''
+            overdue ? 'The background check is still queued.' : result.message || '',
+            dueIn > 0 ? `due ${new Date(result.due).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}` : ''
         ].filter(Boolean).join(' · ');
+        if (dueIn > 0) scheduledNoticeTimer = setTimeout(() => showAutomationResult(result), dueIn);
         const text=detail?`${header}\n${detail}`:header;
         const progress=$('background-progress');
         if (progress) {
@@ -1120,6 +1278,7 @@
                 dismiss.setAttribute('aria-label', 'Dismiss notice');
                 dismiss.textContent = '×';
                 dismiss.addEventListener('click', () => {
+                    clearTimeout(scheduledNoticeTimer);
                     progress.classList.add('is-reminder-prompt');
                     const label = document.createElement('span');
                     label.textContent = "We'll remind you next time.";
@@ -1157,14 +1316,23 @@
             }
         }
     }
-    chrome.storage.local.get(['reccieAutomationLastRun','reccieDismissedAutomationResult']).then(data=>{
+    chrome.storage.local.get(['reccieAutomationLastRun','reccieDismissedAutomationResult','reccieFinancialJobs']).then(data=>{
         dismissedAutomationResult=data.reccieDismissedAutomationResult || null;
-        if (!automationResultVersion) showAutomationResult(data.reccieAutomationLastRun);
-        else if (currentAutomationResult && automationResultKey(currentAutomationResult) === dismissedAutomationResult) $('background-progress').hidden=true;
+        if (!financialJobsChanged) financialJobs = data.reccieFinancialJobs || {};
+        showAutomationResult(automationResultVersion ? currentAutomationResult : data.reccieAutomationLastRun);
     }).catch(()=>{});
     chrome.storage.onChanged?.addListener?.((changes,area)=>{
         if(area!=='local')return;
+        if (changes.reccieWriterTimings) recentWriterTimings = changes.reccieWriterTimings.newValue || [];
+        const wasQueued = isQueueNotice(currentAutomationResult) && hasQueuedJob(currentAutomationResult);
+        if (changes.reccieFinancialJobs) {
+            financialJobsChanged = true;
+            financialJobs = changes.reccieFinancialJobs.newValue || {};
+        }
         if(changes.reccieAutomationLastRun){automationResultVersion++;showAutomationResult(changes.reccieAutomationLastRun.newValue);}
+        else if (changes.reccieFinancialJobs && isQueueNotice(currentAutomationResult) && wasQueued !== hasQueuedJob(currentAutomationResult)) {
+            showAutomationResult(currentAutomationResult);
+        }
         if(changes.reccieAutomation){const value=changes.reccieAutomation.newValue||{};for(const [id,key]of [['auto-mark-tracker','autoMark'],['verify-after-financial','afterFinancial'],['auto-clear-comments','clearCommentsOnMarkYes'],['auto-cover','autoCover'],['auto-cover-assign','assignCover']])$(id).checked=value[key]===true;updateModeBadge();}
         const key=core.trackerKey(mode,$('report-month').value);
         if(changes[key]?.newValue?.month===$('report-month').value&&!busy){tracker=changes[key].newValue;people();render();}
@@ -1173,9 +1341,18 @@
     $('debug-workers').addEventListener('input', () => { $('debug-worker-count').value = $('debug-workers').value; });
     $('debug-run').addEventListener('click', () => verifyRows(`workers-${$('debug-workers').value}`));
     document.addEventListener('reccies-ui-change', () => render());
+    function workingDayOfMonth(now = new Date()) {
+        const year = now.getFullYear(), month = now.getMonth(), day = now.getDate();
+        let count = 0;
+        for (let d = 1; d <= day; d++) {
+            const dow = new Date(year, month, d).getDay();
+            if (dow !== 0 && dow !== 6) count++;
+        }
+        return count;
+    }
     (async () => {
         try {
-            const stored = await chrome.storage.local.get(['reccieTracker','recciePreferences','reccieLastRunTiming','reccieProgressBarsEnabled','reccieMonthConfirmed','reccieViewMode','reccieAutomation']);
+            const stored = await chrome.storage.local.get(['reccieTracker','recciePreferences','reccieLastRunTiming','reccieProgressBarsEnabled','reccieMonthConfirmed','reccieViewMode','reccieAutomation','reccieSetupTipMonth']);
             if(stored.reccieAutomation){$('auto-mark-tracker').checked=stored.reccieAutomation.autoMark===true;$('verify-after-financial').checked=stored.reccieAutomation.afterFinancial===true;$('auto-cover').checked=stored.reccieAutomation.autoCover===true;$('auto-cover-assign').checked=stored.reccieAutomation.assignCover===true;$('auto-clear-comments').checked=stored.reccieAutomation.clearCommentsOnMarkYes===true;}
             tracker = stored.reccieTracker || null;
             $('show-progress-bars').checked = stored.reccieProgressBarsEnabled !== false;
@@ -1197,6 +1374,16 @@
             if (mode==='main' && !tracker && !stored.reccieMonthConfirmed) $('report-month').value = '';
             $('first-use-guide').hidden = !!tracker;
             people(prefs.person); setDisclosureOpen($('source-details'), !tracker); render();
+            const now = new Date();
+            const currentMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+            const workday = workingDayOfMonth(now);
+            const autoOpenForDate = workday === 1 || workday > 5;
+            const needsSetup = !tracker || (!observed() && !$('person').value);
+            window.reccieUi?.setSetupOpen?.(needsSetup || autoOpenForDate);
+            if (autoOpenForDate && !needsSetup && stored.reccieSetupTipMonth !== currentMonthKey) {
+                showToast('Setup & Person is open for month-start/early recs. You can hide it anytime.');
+                chrome.storage.local.set({ reccieSetupTipMonth: currentMonthKey }).catch(() => {});
+            }
             if (typeof prefs.view === 'string' || !prefs.trackerStatus) {
                 await savePreferences();
                 if ($('tracker-status').value !== 'any' && selectedStatuses().length) message('Your filters now match both the tracker status and a selected Prisma status. Clear filters to see everything.');

@@ -13,7 +13,7 @@ const confirmedIdentityKey = 'reccieConfirmedWriterIdentity';
 function writerError(code, message) {
     return Object.assign(new Error(message), { code });
 }
-async function api(operation,body,beforeSend){
+async function api(operation,body,beforeSend,timings){
     if(!endpoint||!endpoint.startsWith('https://script.google.com/'))throw Error('The per-user writer service is not configured.');
     if(!await chrome.permissions.contains({origins}))throw writerError('WRITER_PERMISSION_REQUIRED','Allow Google script access to update the tracker.');
     if(beforeSend)await beforeSend();
@@ -22,16 +22,31 @@ async function api(operation,body,beforeSend){
         expectedEmail=(await chrome.storage.session.get(sessionIdentityKey))[sessionIdentityKey];
         if(!expectedEmail)throw writerError('WRITER_ACCESS_CHECK_REQUIRED','Open Reccies and use Check access to verify your Google account before continuing.');
     }
+    const timing = {operation, ok:false};
+    timings?.push(timing);
+    const started = performance.now();
+    const payload = JSON.stringify({operation,...body,...(writerMode.perUser?{requirePerUser:true,...(expectedEmail?{expectedEmail}:{})}:{})});
+    if (timings) timing.requestBytes = new TextEncoder().encode(payload).length;
     let response;
     try {
-        response=await fetch(endpoint,{method:'POST',credentials:'include',redirect:'follow',cache:'no-store',signal:AbortSignal.timeout(25000),headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({operation,...body,...(writerMode.perUser?{requirePerUser:true,...(expectedEmail?{expectedEmail}:{})}:{})})});
+        response=await fetch(endpoint,{method:'POST',credentials:'include',redirect:'follow',cache:'no-store',signal:AbortSignal.timeout(25000),headers:{'Content-Type':'text/plain;charset=UTF-8'},body:payload});
+        timing.headersMs = Math.round(performance.now() - started);
+        timing.totalMs = timing.headersMs;
+        timing.httpStatus = response.status ?? null;
     } catch (cause) {
+        timing.transportError = cause.name;
+        timing.totalMs = Math.round(performance.now() - started);
         const error = new Error('Could not confirm the tracker request. Check the save receipt before retrying.', { cause });
         error.code = 'TRANSPORT_UNCERTAIN';
         throw error;
     }
     if(!response.ok||!['https://script.google.com','https://script.googleusercontent.com'].includes(new URL(response.url).origin)||!(response.headers.get('content-type')||'').includes('application/json'))throw writerError('WRITER_SIGN_IN_REQUIRED','Google returned a sign-in or access page. Connect your work Google account in Reccies, then choose Check access.');
-    const data=await response.json();
+    let data;
+    try { data=await response.json(); }
+    finally {
+        timing.totalMs = Math.round(performance.now() - started);
+        timing.afterHeadersMs = timing.totalMs - timing.headersMs;
+    }
     if(data.service!=='ops-toolshed-reccies-writer'||data.protocol!==1)throw Error('The tracker update service is not ready. No confirmed update is available.');
     if(!data.ok){
         const messages={ACCOUNT_CHANGED:'Google is now using a different account. Choose Check access again before saving.',PER_USER_REQUIRED:'Your account now requires the per-user writer. Update Ops Toolshed and reconnect using your own Google account.',PER_USER_SETUP_REQUIRED:'Connect your Google account and enable per-user updates before saving.',PER_USER_ACCESS_REQUIRED:'Check your account and access to both spreadsheets before enabling per-user updates.',BUSY_TRY_AGAIN:'Another tracker save is running. Wait a moment, then try again.',NOTES_TOO_LARGE_NARROW_SELECTION:'These notes are too large for one save. Narrow your filters and update fewer D numbers.',ACCESS_DENIED:'Your Google account is not enabled for tracker updates.',MANUAL_WRITES_DISABLED:'Manual tracker updates are disabled by the owner.',PREVIEW_EXPIRED_OR_WRONG_USER:'The preview expired. Refresh the preview before saving.'};
@@ -40,6 +55,7 @@ async function api(operation,body,beforeSend){
         throw error;
     }
     if(writerMode.perUser&&data.effectiveEmail&&data.effectiveEmail!==data.email)throw writerError('PER_USER_REQUIRED','The writer is not executing as the connected user.');
+    timing.ok = true;
     return data;
 }
 async function checkConnection(mode, confirmAccount) {
@@ -80,7 +96,31 @@ async function applyReceipt(result,key,mode,month,queueWrite){
     });
     return tracker;
 }
-export async function dispatchTrackerWrite(request,{queueWrite,assertActive,automatic=false,beforeCommit,cover}){
+export async function dispatchTrackerWrite(request, context) {
+    if (['trackerWriteConnection','activatePerUserWriter'].includes(request.operation)) return runTrackerWrite(request, context);
+    const started = performance.now();
+    const timing = {at:new Date().toISOString(), operation:request.operation, automatic:context.automatic === true,
+        mode:request.mode || 'main', month:request.month, requests:[]};
+    try {
+        const result = await runTrackerWrite(request, context, timing.requests);
+        timing.rows = result.write?.results?.length ?? request.rowIds?.length;
+        timing.outcome = result.write?.state || 'success';
+        return result;
+    } catch (error) {
+        timing.outcome = 'error';
+        timing.errorCode = error.code || error.name;
+        throw error;
+    } finally {
+        timing.totalMs = Math.round(performance.now() - started);
+        await context.queueWrite(async () => {
+            const key = 'reccieWriterTimings';
+            const stored = (await chrome.storage.local.get(key))[key];
+            const previous = Array.isArray(stored) ? stored : [];
+            await chrome.storage.local.set({[key]:[...previous.slice(-19), timing]});
+        }).catch(() => {});
+    }
+}
+async function runTrackerWrite(request,{queueWrite,assertActive,automatic=false,beforeCommit,cover},timings){
     if(['trackerWriteConnection','activatePerUserWriter'].includes(request.operation)){
         if(!writerMode.perUser||automatic)throw Error('Google account setup is unavailable.');
         const mode=request.mode==='early'?'early':'main';
@@ -93,7 +133,7 @@ export async function dispatchTrackerWrite(request,{queueWrite,assertActive,auto
     if(!['main','early'].includes(mode)||!core.validMonth(month))throw Error('Manual updates need a Main Tracker or Early Recs report month.');
     if(request.operation==='trackerWriteStatus'){
         if(typeof request.requestId!=='string'||!/^[a-zA-Z0-9-]{20,80}$/.test(request.requestId))throw Error('Invalid save request.');
-        const result=await api('status',{requestId:request.requestId,mode});
+        const result=await api('status',{requestId:request.requestId,mode},undefined,timings);
         if(result.requestId!==request.requestId)throw Error('Unexpected save receipt. Refresh the tracker before retrying.');
         const tracker=await applyReceipt(result,key,mode,month,queueWrite);
         return {write:result,tracker};
@@ -119,11 +159,11 @@ export async function dispatchTrackerWrite(request,{queueWrite,assertActive,auto
         const assignToMe=!editing&&request.assignToMe===true&&(!automatic||cover?.assign===true);
         const payload={mode,month,rows,...(assignToMe?{assignToMe:true}:{}),cause:automatic?'verified':'manual',...(clearComments?{clearComments:true}:{})};
         let result;
-        try{result=await api(editing?'previewEdit':'preview',payload);}catch(error){if(editing&&error.message==='INVALID_REQUEST')throw Error('The tracker service needs the notes update. No save was started.');throw error;}
+        try{result=await api(editing?'previewEdit':'preview',payload,undefined,timings);}catch(error){if(editing&&error.message==='INVALID_REQUEST')throw Error('The tracker service needs the notes update. No save was started.');throw error;}
         // Google can redirect the first authenticated POST to the service's GET
         // connection response. Only retry this known read-only response shape.
         if(typeof result.manualEnabled==='boolean'&&typeof result.email==='string'&&!result.requestId&&!result.results){
-            result=await api(editing?'previewEdit':'preview',payload);
+            result=await api(editing?'previewEdit':'preview',payload,undefined,timings);
         }
         if(typeof result.requestId!=='string'||!/^[a-zA-Z0-9-]{20,80}$/.test(result.requestId)||typeof result.token!=='string'||!Array.isArray(result.results))throw Error('Google returned an incomplete tracker preview. No save was started. Close and try the preview again.');
         if(result.mode!==mode||result.month!==month||result.results.length!==rows.length||result.results.some(item=>item.month!==month)||rows.some(row=>rows.filter(other=>row.dNumber===other.dNumber&&row.campaignId===other.campaignId).length!==1||result.results.filter(item=>row.dNumber===item.dNumber&&row.campaignId===item.campaignId).length!==1))throw Error('Tracker preview does not match the selected placements.');
@@ -146,7 +186,7 @@ export async function dispatchTrackerWrite(request,{queueWrite,assertActive,auto
     if(!prepared||prepared.expires<Date.now()||prepared.revision!==request.revision||prepared.mode!==mode||prepared.month!==month)throw Error('The preview expired. Preview again before saving.');
     await chrome.storage.session.remove(previewKey);
     await chrome.storage.local.set({[receiptKey(mode,month)]:{requestId:request.requestId,mode,month}});
-    const result=await api('commit',{requestId:request.requestId,token:prepared.token},automatic?beforeCommit:undefined);
+    const result=await api('commit',{requestId:request.requestId,token:prepared.token},automatic?beforeCommit:undefined,timings);
     if(result.requestId!==request.requestId)throw Error('Unexpected save receipt. Use Check save result before retrying.');
     return {write:result,tracker:await applyReceipt(result,key,mode,month,queueWrite)};
 }

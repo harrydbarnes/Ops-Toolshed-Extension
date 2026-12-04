@@ -20,6 +20,15 @@ describe('manual Reccies worker writes',()=>{
     afterEach(()=>{delete global.fetch;});
     const preview=()=>manual({operation:'previewTrackerWrite',mode:'main',month:'2026-09',revision:'original',rowIds:[2]},context);
     const commit=()=>manual({operation:'commitTrackerWrite',mode:'main',month:'2026-09',revision:'original',requestId},context);
+    test('retains a bounded writer timeline without tracker payloads or tokens', async () => {
+        state.reccieWriterTimings = Array.from({length:20},(_, index) => ({index}));
+        await preview();
+        expect(state.reccieWriterTimings).toHaveLength(20);
+        expect(state.reccieWriterTimings[0].index).toBe(1);
+        expect(state.reccieWriterTimings.at(-1)).toMatchObject({operation:'previewTrackerWrite',outcome:'success',rows:1,
+            requests:[{operation:'preview',requestBytes:expect.any(Number),headersMs:expect.any(Number),afterHeadersMs:expect.any(Number)}]});
+        expect(JSON.stringify(state.reccieWriterTimings)).not.toMatch(/secret-token|D03120200|jett@example.com/);
+    });
     test('does not save a partial cover update through an older writer',async()=>{
         await expect(manual({operation:'previewTrackerWrite',mode:'main',month:'2026-09',revision:'original',rowIds:[2],assignToMe:true},context)).rejects.toThrow('assignment update');
         expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({assignToMe:true,cause:'manual'});

@@ -38,6 +38,52 @@ describe('financial verification jobs',()=>{
             : {ok:status===200,status,json:async()=>({status:0,nodes,total:nodes.length})});
     };
     const runDue=async()=>{state.reccieFinancialJobs['CP3G9KS:2026-09'].due=Date.now()-1;await runReccieAlarm({name:RECCIE_ALARM+'CP3G9KS:2026-09'});};
+    test.each([false, true])('checks the live sheet before flagging a late booking (present: %s)', async present => {
+        setupCheck([record('P3FLH1P','D03155229')]);
+        state.reccieTracker.rows.forEach(row => { row.campaignId = 'CPOTHER'; });
+        state.reccieTracker.source.url = 'https://docs.google.com/spreadsheets/d/test_report_123456789012345/edit?gid=12';
+        chrome.permissions = {contains: jest.fn(async () => true)};
+        const prismaFetch = global.fetch.getMockImplementation();
+        const csv = [
+            'Serial Number,Campaign ID Mediaocean,Buyer Name,Ops Assigned,Group,Reccied',
+            'D03120200,CPOTHER,Buyer,Harry,Group,No',
+            ...(present ? ['D03155229,CP3G9KS,Buyer,Another person,Group,No'] : []),
+        ].join('\n');
+        global.fetch.mockImplementation(async url => url.startsWith('https://docs.google.com/')
+            ? {ok:true, headers:{get:()=>'text/csv'}, text:async()=>csv}
+            : prismaFetch(url));
+        await schedule();
+        await runDue();
+        expect(global.fetch.mock.calls.filter(([url]) => url.startsWith('https://docs.google.com/'))).toHaveLength(1);
+        if (present) {
+            expect(state.reccieAutomationLastRun.state).toBe('skipped');
+        } else {
+            expect(state.reccieAutomationLastRun).toMatchObject({kind:'missing-main-booking', month:'2026-09', state:'attention'});
+            expect(state.reccieAutomationLastRun.message).toMatch(/Sept? booking missing from the Reccie Tracker sheet: D03155229/);
+        }
+        expect(dispatchTrackerWrite).not.toHaveBeenCalled();
+    });
+    test('a booking already in the report under another person produces no missing-booking notice', async () => {
+        setupCheck([record('P3FLH1P','D03120200')]);
+        state.reccieTracker.source.url = 'https://docs.google.com/spreadsheets/d/test_report_123456789012345/edit?gid=12';
+        state.reccieTracker.rows.forEach(row => { row.ops = 'Another person'; });
+        await schedule();
+        await runDue();
+        expect(state.reccieAutomationLastRun.state).toBe('skipped');
+        expect(global.fetch.mock.calls.every(([url]) => !url.startsWith('https://docs.google.com/'))).toBe(true);
+        expect(dispatchTrackerWrite).not.toHaveBeenCalled();
+    });
+    test('an update outside the Main Tracker month does not show a notice or look up bookings', async () => {
+        setupCheck([]);
+        state.reccieTracker.month = '2026-10';
+        const existing = {kind:'missing-main-booking', month:'2026-10', state:'attention'};
+        state.reccieAutomationLastRun = existing;
+        await schedule();
+        await runDue();
+        expect(state.reccieAutomationLastRun).toEqual(existing);
+        expect(global.fetch).not.toHaveBeenCalled();
+        expect(state.reccieFinancialJobs).toEqual({});
+    });
     test.each([false,true])('All covers only the placement confirmed in Actualise, reassign %s',async assign=>{
         setupCheck([record('P3FLH1P','D03120200'),record('P3FLH1Q','D03120201')]);
         state.recciePreferences.person='__all__';

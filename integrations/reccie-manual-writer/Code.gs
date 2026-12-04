@@ -85,6 +85,59 @@ function setupSortSafeTracker(){
 }
 /** Editor-only activation repeats migration verification before accepting saves. */
 function enableSortSafeTracker(){setupSortSafeTracker();PropertiesService.getScriptProperties().setProperty('MANUAL_WRITES_ENABLED','true');console.log('Sort-safe writes enabled');}
+/** Background 15-minute sync that tags new rows and replaces stale metadata without pausing writes. */
+function syncRecordIdentifiers(){
+  var lock=LockService.getScriptLock();
+  if(!lock.tryLock(10000))return {skipped:true,reason:'BUSY_TRY_AGAIN'};
+  try{
+    var audit=auditBook_(),registry=audit.getSheetByName('Records');
+    if(!registry){registry=audit.insertSheet('Records');registry.getRange(1,1,1,3).setValues([['Metadata ID','Sheet ID','Record identity']]);}
+    var summary=[];
+    ['main','early'].forEach(function(mode){
+      var snapshot;
+      try{snapshot=snapshot_(mode);}
+      catch(error){summary.push({mode:mode,skipped:true,reason:String(error&&error.message||error)});return;}
+      var counts={},identities=[],deletes=[],creates=[],replaced=0,skippedDuplicates=0,unchanged=0;
+      for(var i=1;i<snapshot.display.length;i++){
+        var d=String(snapshot.display[i][snapshot.columns.d]).trim().toUpperCase(),c=String(snapshot.display[i][snapshot.columns.c]).trim().toUpperCase();
+        var month=snapshot.rowMonths[i]||(snapshot.rowMonths[i]===''?snapshot.uniform:null);
+        if(!/^D\d{5,15}$/.test(d)||!/^CP[A-Z0-9]{3,20}$/.test(c)||!month){identities[i]=null;continue;}
+        var key=recordIdentity_({dNumber:d,campaignId:c},month);identities[i]=key;counts[key]=(counts[key]||0)+1;
+      }
+      for(var i=1;i<snapshot.display.length;i++){
+        var identity=identities[i];
+        if(!identity)continue;
+        if(counts[identity]!==1){skippedDuplicates++;continue;}
+        var tags=snapshot.metadata.filter(function(tag){return tag.row===i+1;});
+        if(tags.length===1&&tags[0].value===identity){unchanged++;continue;}
+        if(tags.length){
+          replaced+=tags.length;
+          tags.forEach(function(tag){deletes.push({deleteDeveloperMetadata:{dataFilter:{developerMetadataLookup:{metadataId:tag.id}}}});});
+        }
+        creates.push({identity:identity,request:{createDeveloperMetadata:{developerMetadata:{metadataKey:RECORD_METADATA_KEY_,visibility:'DOCUMENT',location:{dimensionRange:{sheetId:snapshot.sheet.getSheetId(),dimension:'ROWS',startIndex:i,endIndex:i+1}}}}}});
+      }
+      for(var offset=0;offset<deletes.length;offset+=200){
+        Sheets.Spreadsheets.batchUpdate({requests:deletes.slice(offset,offset+200)},TRACKER_ID_);
+      }
+      for(var offset=0;offset<creates.length;offset+=200){
+        var batch=creates.slice(offset,offset+200),response=Sheets.Spreadsheets.batchUpdate({requests:batch.map(function(item){return item.request;})},TRACKER_ID_);
+        var rows=response.replies.map(function(reply,index){return [reply.createDeveloperMetadata.developerMetadata.metadataId,snapshot.sheet.getSheetId(),batch[index].identity];});
+        registry.getRange(registry.getLastRow()+1,1,rows.length,3).setValues(rows);
+      }
+      if(deletes.length||creates.length)SpreadsheetApp.flush();
+      summary.push({mode:mode,created:creates.length,replaced:replaced,skippedDuplicates:skippedDuplicates,unchanged:unchanged});
+    });
+    return {modes:summary};
+  }finally{lock.releaseLock();}
+}
+/** Installs a 15-minute server-side trigger for syncRecordIdentifiers and runs an initial sync. */
+function installRecordIdentifierSyncTrigger(){
+  ScriptApp.getProjectTriggers().forEach(function(trigger){
+    if(trigger.getHandlerFunction()==='syncRecordIdentifiers')ScriptApp.deleteTrigger(trigger);
+  });
+  ScriptApp.newTrigger('syncRecordIdentifiers').timeBased().everyMinutes(15).create();
+  return {intervalMinutes:15,sync:syncRecordIdentifiers()};
+}
 function doGet(e) {
   try { var actor = actor_(); if(e&&e.parameter&&e.parameter.connect)return reply_(writerConnection_(e.parameter.mode)); return reply_({ok:true,email:actor,manualEnabled:enabled_()}); }
   catch (error) { return fail_(error); }

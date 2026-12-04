@@ -23,27 +23,67 @@ async function assertPrismaProfile() {
     const settings = await chrome.storage.sync.get({ allFeaturesDisabled: false, onboardingAudience: 'prisma' });
     if (settings.allFeaturesDisabled || settings.onboardingAudience === 'non-prisma') throw new Error('Choose the Prisma profile and enable features to check Reccies.');
 }
+const elapsedMs = started => Math.round(performance.now() - started);
+function captureResponseMetrics(response, timing) {
+    timing.httpStatus = response.status ?? null;
+    const length = response.headers?.get?.('content-length');
+    if (length && /^\d+$/.test(length)) timing.contentLengthBytes = Number(length);
+    for (const [header, field] of [['x-request-id','requestId'], ['x-correlation-id','correlationId']]) {
+        const value = response.headers?.get?.(header);
+        if (value && /^[A-Za-z0-9._:-]{1,128}$/.test(value)) timing[field] = value;
+    }
+}
+function captureBrowserTiming(url, started, timing) {
+    const entries = performance.getEntriesByName?.(url, 'resource') || [];
+    const matches = entries.filter(entry => entry.initiatorType === 'fetch' && entry.startTime >= started);
+    const [entry] = matches;
+    if (matches.length !== 1 || !(entry.requestStart > 0)) return;
+    const durations = {};
+    for (const [key, start, end] of [
+        ['beforeRequestMs',entry.fetchStart,entry.requestStart],
+        ['dnsMs',entry.domainLookupStart,entry.domainLookupEnd],
+        ['connectMs',entry.connectStart,entry.connectEnd],
+        ['requestToResponseMs',entry.requestStart,entry.responseStart],
+        ['transferMs',entry.responseStart,entry.responseEnd]
+    ]) {
+        if (start > 0 && end >= start) durations[key] = Math.round(end - start);
+    }
+    if (entry.nextHopProtocol) durations.protocol = entry.nextHopProtocol;
+    const serverTiming = (entry.serverTiming || []).slice(0,10).filter(metric => /^[A-Za-z0-9_.-]{1,64}$/.test(metric.name) && Number.isFinite(metric.duration));
+    if (serverTiming.length) durations.serverTiming = serverTiming.map(({name,duration}) => ({name,durationMs:duration}));
+    if (entry.encodedBodySize > 0) durations.encodedBodyBytes = entry.encodedBodySize;
+    if (entry.decodedBodySize > 0) durations.decodedBodyBytes = entry.decodedBodySize;
+    timing.browserTiming = durations;
+}
 async function prisma(path, body, requests, attempt, deadline, method, activity) {
+    const profileStarted = performance.now();
     await assertPrismaProfile();
     const started = performance.now();
     const timeoutMs = Math.min(method.requestTimeoutMs, Math.ceil(deadline - started));
     if (timeoutMs <= 0) throw new Error('Verification time limit reached. Verify these rows again.');
     const timing = { phase: body ? 'grid' : 'lookup', attempt, startedMs: Math.round(started - (deadline - method.runBudgetMs)),
-        timeoutMs, httpStatus: null, headersMs: null, totalMs: 0, ok: false };
+        timeoutMs, profileCheckMs: elapsedMs(profileStarted), httpStatus: null, headersMs: null, totalMs: 0, ok: false };
+    const payload = body ? JSON.stringify(body) : undefined;
+    if (payload) {
+        timing.requestBytes = new TextEncoder().encode(payload).length;
+        timing.requestFields = body.fields.length;
+    }
     activity.active++;
     if (body) activity.grids++;
     timing.activeRequestsAtStart = activity.active;
     timing.activeGridsAtStart = activity.grids;
     requests.push(timing);
+    const url = `https://go.mediaocean.com/campaign-service/secure/campaign/${path}`;
+    const fetchStarted = performance.now();
     try {
-        const response = await fetch(`https://go.mediaocean.com/campaign-service/secure/campaign/${path}`, {
+        const response = await fetch(url, {
             method: body ? 'PUT' : 'GET', credentials: 'include', redirect: 'error',
             signal: AbortSignal.timeout(timeoutMs),
             headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-            ...(body ? { body: JSON.stringify(body) } : {})
+            ...(body ? { body: payload } : {})
         });
         timing.headersMs = Math.round(performance.now() - started);
-        timing.httpStatus = response.status ?? null;
+        captureResponseMetrics(response, timing);
         if (!response.ok) {
             const error = new Error(`Prisma HTTP ${response.status}. Check your signed-in session and campaign access.`);
             error.httpStatus = response.status;
@@ -68,7 +108,13 @@ async function prisma(path, body, requests, attempt, deadline, method, activity)
         if (fullGridHeaderTimeout) failure.fullGridHeaderTimeout = true;
         if (timing.timedOut || error instanceof TypeError) failure.retryable = true;
         throw failure;
-    } finally { timing.totalMs = Math.round(performance.now() - started); activity.active--; if (body) activity.grids--; }
+    } finally {
+        timing.totalMs = elapsedMs(started);
+        if (timing.headersMs !== null) timing.afterHeadersMs = timing.totalMs - timing.headersMs;
+        captureBrowserTiming(url, fetchStarted, timing);
+        activity.active--;
+        if (body) activity.grids--;
+    }
 }
 function getRecciesPanelTarget(request, sender) {
     if (!isFeatureModeActive()) {
@@ -132,13 +178,19 @@ async function storeTracker(request, rows, source, checks = {}, expectedRevision
     });
     return tracker;
 }
-async function importTracker(request, text, source) {
+async function importTracker(request, text, source, timing) {
+    const parseStarted = performance.now();
     let rows,report;
     if (request.mode === 'early') {
         report=core.earlyRows(text,request.month);
         if(!report.rows.length)return discoverTracker(request,report.reason,source);
         rows=report.rows;source={...source,tab:'Early Reccie report',excludedRows:report.excludedRows,ambiguousRows:report.ambiguousRows};
     }else rows=core.importCsv(text,request.month);
+    if (timing) {
+        timing.parseMs = elapsedMs(parseStarted);
+        timing.rows = rows.length;
+    }
+    const mergeStarted = performance.now();
     const checks={};
     if(request.preserveChecks===true){
         const key=core.trackerKey(request.mode,request.month),previous=(await chrome.storage.local.get(key))[key];
@@ -150,14 +202,24 @@ async function importTracker(request, text, source) {
             if(!row.issue&&counts.get(id)===1&&prior&&previous.checks?.[prior.sourceRow])checks[row.sourceRow]=previous.checks[prior.sourceRow];
         }
     }
-    return storeTracker(request,rows,source,checks,request.expectedRevision);
+    if (timing) {
+        timing.preserveChecksMs = elapsedMs(mergeStarted);
+        timing.checksPreserved = Object.keys(checks).length;
+    }
+    const storeStarted = performance.now();
+    try { return await storeTracker(request,rows,source,checks,request.expectedRevision); }
+    finally { if (timing) timing.storageMs = elapsedMs(storeStarted); }
 }
 async function runGroups(groups, method, options, started = performance.now()) {
+        const storedCache = await chrome.storage.local.get('reccieCampaignIdCache').catch(() => ({}));
+        const idCache = { ...(storedCache.reccieCampaignIdCache || {}) };
+        let cacheDirty = false;
+        const queueStarted = performance.now();
         const timing = { method, rows: options.rows, campaigns: groups.size, concurrency: method.concurrency,
             runBudgetMs: method.runBudgetMs, skippedRows: options.skippedRows || 0, cacheHits: 0, retries: 0, campaignsDetail: [] };
         const deadline = started + method.runBudgetMs;
         const activity = {active: 0, grids: 0};
-        const queue = [...groups.values()].map(group => ({ group, attempt: 1, campaign: null }));
+        const queue = [...groups.values()].map(group => ({ group, attempt: 1, campaign: null, fromCache: false }));
         const worker = async () => {
             while (queue.length) {
                 const task = queue.shift(), {group} = task, first = group[0];
@@ -177,18 +239,38 @@ async function runGroups(groups, method, options, started = performance.now()) {
                         timing.retries++;
                         campaignTiming.retryQueueMs = Math.round(campaignStarted - started);
                     }
+                    if (!task.campaign && /^\d+$/.test(String(idCache[first.campaignId] || ''))) {
+                        task.campaign = { id: String(idCache[first.campaignId]), publicId: first.campaignId };
+                        task.fromCache = true;
+                    }
+                    if (task.campaign) timing.cacheHits++;
                     const campaign = task.campaign || await prisma(`publicforui/${first.campaignId}`, undefined, campaignTiming.requests, task.attempt, deadline, method, activity);
                     if (campaign.publicId !== first.campaignId || !/^\d+$/.test(String(campaign.id))) throw new Error('Prisma returned a different campaign.');
+                    if (!task.fromCache && idCache[first.campaignId] !== String(campaign.id)) {
+                        idCache[first.campaignId] = String(campaign.id);
+                        cacheDirty = true;
+                    }
                     task.campaign = campaign;
                     const data = await prisma(`${campaign.id}/queryservice/mediaplan/hybrid/actualize`, buildReccieQuery(first.month), campaignTiming.requests, task.attempt, deadline, method, activity);
+                    const matchingStarted = performance.now();
                     const records = core.extractResults(data);
+                    campaignTiming.returnedRecords = records.length;
+                    if (typeof data.total === 'number') campaignTiming.reportedTotal = data.total;
                     const checkedAt = new Date().toISOString();
                     const count = options.onRecords(group, records, checkedAt);
+                    campaignTiming.extractAndMatchMs = elapsedMs(matchingStarted);
                     if (Number.isInteger(count)) campaignTiming.rows = count;
                     campaignTiming.outcome = 'success';
                     delete campaignTiming.errorName;
                     delete campaignTiming.message;
                 } catch (error) {
+                    if (task.fromCache && (error.httpStatus === 404 || error.httpStatus === 403)) {
+                        delete idCache[first.campaignId];
+                        cacheDirty = true;
+                        task.campaign = null;
+                        task.fromCache = false;
+                        error.retryable = true;
+                    }
                     campaignTiming.errorName = error.name;
                     campaignTiming.message = error.message;
                     const canRetry = error.retryable && !(options.skipFullGridHeaderTimeoutRetry && error.fullGridHeaderTimeout);
@@ -198,13 +280,22 @@ async function runGroups(groups, method, options, started = performance.now()) {
                         queue.push(task);
                         continue;
                     }
+                    campaignTiming.retryDisposition = error.fullGridHeaderTimeout && options.skipFullGridHeaderTimeoutRetry
+                        ? 'full-grid-header-timeout' : !error.retryable ? 'non-retryable'
+                            : task.attempt > method.retryLimit ? 'retry-limit' : 'time-budget';
                     const checkedAt = new Date().toISOString();
                     options.onError(group, error, checkedAt);
                 } finally { campaignTiming.totalMs += Math.round(performance.now() - campaignStarted); }
             }
         };
         await Promise.all(Array.from({length: method.concurrency}, () => worker()));
-        return timing;
+        if (cacheDirty) {
+            const entries = Object.entries(idCache).slice(-2000);
+            await chrome.storage.local.set({ reccieCampaignIdCache: Object.fromEntries(entries) }).catch(() => {});
+        }
+    timing.prepareMs = Math.round(queueStarted - started);
+    timing.queryWallMs = elapsedMs(queueStarted);
+    return timing;
 }
 async function checkRows(request,cover=null) {
     if (checking) throw new Error('A Reccies check is already running.');
@@ -222,7 +313,7 @@ async function checkRows(request,cover=null) {
         const ids = new Set(request.rowIds);
         const rows = tracker.rows.filter(row => ids.has(row.sourceRow));
         if (rows.length !== ids.size) throw new Error('Some selected rows are no longer in this report.');
-        const groups = new Map(), results = {}, foundPlacements = new Set();
+        const groups = new Map(), results = {}, bookings = [];
         let searchedPlacements = false;
         for (const row of rows) {
             if (row.issue) { results[row.sourceRow] = { state: 'review', message: row.issue }; continue; }
@@ -237,7 +328,7 @@ async function checkRows(request,cover=null) {
             onRecords: (group, records, checkedAt) => {
                 if (placementIds) {
                     searchedPlacements = true;
-                    records.forEach(record => { if (placementIds.has(record.placementNumber)) foundPlacements.add(record.placementNumber); });
+                    bookings.push(...changedBookings(records, group[0].month, placementIds));
                 }
                 group.forEach(row => { if(placementIds&&!records.some(record=>record.buySerialNumber===row.dNumber&&record.month===row.month&&placementIds.has(record.placementNumber)))return; results[row.sourceRow] = { ...core.evaluateRow(row, records), checkedAt }; });
             },
@@ -258,8 +349,13 @@ async function checkRows(request,cover=null) {
                 });
             }
         }, started);
+        timing.resultCounts = {};
+        for (const {state} of Object.values(results)) timing.resultCounts[state] = (timing.resultCounts[state] || 0) + 1;
         assertActive();
+        const storeStarted = performance.now();
+        let writeStarted;
         const updated = await queueWrite(async () => {
+            writeStarted = performance.now();
             const current = (await chrome.storage.local.get(key))[key];
             if (current?.revision !== tracker.revision) throw new Error('Report refreshed during the check. Results were discarded.');
             current.checks = { ...current.checks, ...results };
@@ -270,8 +366,12 @@ async function checkRows(request,cover=null) {
             return current;
         });
         if(request.readOnly===true)return updated;
+        timing.storageQueueMs = Math.round(writeStarted - storeStarted);
+        timing.storageMs = elapsedMs(writeStarted);
+        const updatesStarted = performance.now();
         const marked = await autoMarkVerified(updated,{...request,rowIds:Object.keys(results).map(Number)},{queueWrite,assertActive,cover});
-        return placementIds ? {...marked, financialSearch: {searched: searchedPlacements, found: [...foundPlacements]}} : marked;
+        const lastCheckTiming = {...timing, automaticUpdatesMs: elapsedMs(updatesStarted), totalMs: elapsedMs(started)};
+        return {...marked, lastCheckTiming, ...(placementIds ? {financialSearch: {searched: searchedPlacements, bookings}} : {})};
     } finally { checking = false; }
 }
 async function discoverTracker(request, fallbackReason = '', sheetSource = {}) {
@@ -318,7 +418,33 @@ async function discoverTracker(request, fallbackReason = '', sheetSource = {}) {
         return tracker;
     } finally {checking=false;}
 }
+async function readTrackerCsv(source, mode, timing) {
+    if (!await chrome.permissions.contains({ origins: ['https://docs.google.com/*'] })) throw new Error('Allow Google Sheets read access first.');
+    const csvUrl = mode === 'early' ? `https://docs.google.com/spreadsheets/d/${source.spreadsheetId}/gviz/tq?tqx=out:csv&sheet=Early%20Reccie%20report` : source.csvUrl;
+    const started = performance.now();
+    try {
+        const response = await fetch(csvUrl, { method: 'GET', credentials: 'include', redirect: 'error', signal: AbortSignal.timeout(30000), cache: 'no-store' });
+        if (timing) {
+            timing.headersMs = elapsedMs(started);
+            captureResponseMetrics(response, timing);
+        }
+        if (!response.ok || !(response.headers.get('content-type') || '').includes('text/csv')) throw new Error('Google did not return CSV. Sign into the Google account with tracker access, or import a CSV.');
+        const bodyStarted = performance.now();
+        const csv = await response.text();
+        if (timing) {
+            timing.bodyMs = elapsedMs(bodyStarted);
+            timing.csvCharacters = csv.length;
+        }
+        return csv;
+    } finally {
+        if (timing) {
+            timing.fetchMs = elapsedMs(started);
+            captureBrowserTiming(csvUrl, started, timing);
+        }
+    }
+}
 export async function handleReccies(request, sender, sendResponse) {
+    let readTiming;
     try {
         if (!ownPage(sender)) throw new Error('Tracker data is available only in Ops Toolshed.');
         await assertPrismaProfile();
@@ -337,11 +463,8 @@ export async function handleReccies(request, sender, sendResponse) {
         if (request.operation === 'import') tracker = await importTracker(request, request.csv, { type: 'csv', name: String(request.name || 'CSV import').slice(0, 150) });
         else if (request.operation === 'refresh') {
             const source = core.sheetSource(request.url);
-            if (!await chrome.permissions.contains({ origins: ['https://docs.google.com/*'] })) throw new Error('Allow Google Sheets read access first.');
-            const csvUrl=request.mode==='early' ? `https://docs.google.com/spreadsheets/d/${source.spreadsheetId}/gviz/tq?tqx=out:csv&sheet=Early%20Reccie%20report` : source.csvUrl;
-            const response = await fetch(csvUrl, { method: 'GET', credentials: 'include', redirect: 'error', signal: AbortSignal.timeout(30000), cache: 'no-store' });
-            if (!response.ok || !(response.headers.get('content-type') || '').includes('text/csv')) throw new Error('Google did not return CSV. Sign into the Google account with tracker access, or import a CSV.');
-            tracker = await importTracker(request, await response.text(), { type: 'google', url: source.url });
+            readTiming = {};
+            tracker = await importTracker(request, await readTrackerCsv(source, request.mode, readTiming), { type: 'google', url: source.url }, readTiming);
         } else if (request.operation === 'discover') tracker=await discoverTracker(request,request.mode==='early' ? 'Visited campaigns explicitly selected as Early Recs fallback.' : '');
         else if (request.operation === 'load') {
             const key=core.trackerKey(request.mode,request.month);
@@ -352,13 +475,18 @@ export async function handleReccies(request, sender, sendResponse) {
         else if (request.operation === 'clear') {
             const key=core.trackerKey(request.mode,request.month);
             await queueWrite(async()=>{
-                const previous=(await chrome.storage.local.get(key))[key];
-                await chrome.storage.local.remove([key,`${key}:${request.month || previous?.month}`, request.mode && request.mode!=='main' ? `${key}:preferences` : 'recciePreferences', request.mode && request.mode!=='main' ? `${key}:timing` : 'reccieLastRunTiming']);
+                const saved=await chrome.storage.local.get([key,'reccieWriterTimings']);
+                const month = request.month || saved[key]?.month;
+                await chrome.storage.local.remove([key,`${key}:${month}`, request.mode && request.mode!=='main' ? `${key}:preferences` : 'recciePreferences', request.mode && request.mode!=='main' ? `${key}:timing` : 'reccieLastRunTiming']);
+                if (Array.isArray(saved.reccieWriterTimings)) {
+                    const retained = saved.reccieWriterTimings.filter(timing => timing.month !== month || timing.mode !== (request.mode || 'main'));
+                    if (retained.length !== saved.reccieWriterTimings.length) await chrome.storage.local.set({reccieWriterTimings:retained});
+                }
             });
         }
         else throw new Error('Unknown Reccies action.');
-        sendResponse({ status: 'success', tracker });
-    } catch (error) { sendResponse({ status: 'error', message: error.message, ...(error.code ? { code: error.code } : {}) }); }
+        sendResponse({ status: 'success', tracker, ...(readTiming ? {readTiming} : {}) });
+    } catch (error) { sendResponse({ status: 'error', message: error.message, ...(error.code ? { code: error.code } : {}), ...(readTiming ? {readTiming} : {}) }); }
 }
 
 // The content event is a scheduling hint, never evidence that a placement is ready.
@@ -385,7 +513,13 @@ export async function scheduleFinancialVerification(request,sender,sendResponse)
             await chrome.storage.local.set({reccieFinancialJobs:jobs});
         });
         for(const update of updates)await chrome.alarms.create(RECCIE_ALARM+campaignId+':'+update.month,{when:due});
-        await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),campaignId,state:'scheduled',due,message:'Reccie verification scheduled 20 seconds after confirmation.'}});
+        const reportKeys = ['reccieTracker', ...updates.map(update => core.trackerKey('early', update.month))];
+        const reports = await chrome.storage.local.get(reportKeys);
+        const months = updates.map(update => update.month).filter(month => [reports.reccieTracker, reports[core.trackerKey('early', month)]]
+            .some(report => report?.source?.type === 'google' && report.month === month));
+        if (months.length) {
+            await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),campaignId,months,state:'scheduled',due,message:'Reccie verification scheduled 20 seconds after confirmation.'}});
+        }
         sendResponse({status:'success',scheduled:true,due});
     }catch(error){sendResponse({status:'error',message:error.message});}
 }
@@ -397,6 +531,34 @@ export async function restoreReccieAlarms(){
 export function retryableReccieCheck(check){
     return (check?.state==='error'&&/timeout|timed out|network|fetch|\b50[0234]\b/i.test(check.message||''))||
         (check?.state==='outstanding'&&check.reconciled==='1'&&['PENDING','PROCESSING','IN_PROGRESS'].includes(check.buyStatus));
+}
+function changedBookings(records, month, placementIds) {
+    return records.filter(record => record.month === month && placementIds.has(record.placementNumber))
+        .map(record => ({ placementId: record.placementNumber, dNumber: record.buySerialNumber }));
+}
+async function findChangedBookings(job, placementIds) {
+    let bookings = [];
+    let lookupError;
+    const groups = new Map([[job.campaignId, [job]]]);
+    await runGroups(groups, core.verificationMethod(), {
+        rows: 0,
+        skipFullGridHeaderTimeoutRetry: true,
+        onRecords: (_, records) => { bookings = changedBookings(records, job.month, placementIds); },
+        onError: (_, error) => { lookupError = error; }
+    });
+    if (lookupError) throw lookupError;
+    return bookings;
+}
+async function missingMainBookings(tracker, bookings) {
+    const cached = new Set(tracker.rows.map(row => row.dNumber));
+    const candidates = [...new Set(bookings.map(booking => booking.dNumber))]
+        .filter(dNumber => /^D\d{5,15}$/.test(dNumber) && !cached.has(dNumber));
+    if (!tracker.source.url || !candidates.length) return [];
+    const source = core.sheetSource(tracker.source.url);
+    const live = new Set(core.importCsv(await readTrackerCsv(source, 'main'), tracker.month).map(row => row.dNumber));
+    const {reccieTracker: current} = await chrome.storage.local.get('reccieTracker');
+    if (current?.month !== tracker.month || current.source?.url !== tracker.source.url) return [];
+    return candidates.filter(dNumber => !live.has(dNumber));
 }
 export async function runReccieAlarm(alarm){
     if(!alarm.name.startsWith(RECCIE_ALARM))return;
@@ -443,18 +605,36 @@ export async function runReccieAlarm(alarm){
     if(!Array.isArray(job.placementIds)||!job.placementIds.length){await removeJob(id,job.due);return;}
     if(Date.now()<job.due){await chrome.alarms.create(alarm.name,{when:job.due});return;}
     if(!stored.reccieAutomation?.afterFinancial){await removeJob(id,job.due);return;}
-    if(checking){await chrome.alarms.create(alarm.name,{when:Date.now()+30000});return;}
-    let retry=false,checked=0,pending=0,attention=0,searched=false;
+    if (checking) {
+        await chrome.alarms.create(alarm.name,{when:Date.now()+30000});
+        const {reccieAutomationLastRun: notice} = await chrome.storage.local.get('reccieAutomationLastRun');
+        if (notice?.state === 'scheduled' && notice.campaignId === job.campaignId &&
+            notice.due === job.due && notice.months?.includes(job.month)) {
+            await chrome.storage.local.set({reccieAutomationLastRun:{
+                at:new Date().toISOString(),campaignId:job.campaignId,months:notice.months,due:job.due,state:'waiting',
+                message:'Another Reccies check is running. This one will retry shortly.'
+            }});
+        }
+        return;
+    }
+    let retry=false,checked=0,pending=0,attention=0,searched=false,startedJob=false;
+    let missingNotice;
+    const placementIds = new Set(job.placementIds);
     const foundPlacements=new Set();
     try{
-        await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),campaignId:job.campaignId,state:'checking',message:`Verifying changed placements · attempt ${(job.attempts||0)+1} of 3.`}});
         const cover=job.cover&&stored.reccieAutomation.autoCover&&stored.reccieAutomation.autoMark&&job.cover.email===await verifiedCoverAccount()?job.cover:null;
         for(const mode of ['main','early']){
             const key=core.trackerKey(mode,mode==='early'?job.month:undefined),prefKey=mode==='main'?'recciePreferences':`${key}:preferences`;
             const data=await chrome.storage.local.get([key,prefKey]),tracker=data[key];
-            if(!tracker||tracker.source?.type!=='google')continue;
+            if(tracker?.source?.type!=='google'||tracker.month!==job.month)continue;
             const prefs=await assignmentPrefs(data[prefKey],tracker);
             const rows=tracker.rows.filter(row=>row.campaignId===job.campaignId&&(!job.month||row.month===job.month)&&(cover||assigned(row,prefs)));
+            if (!rows.length && (mode !== 'main' || !tracker.source.url)) continue;
+            if (!startedJob) {
+                startedJob = true;
+                await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),campaignId:job.campaignId,state:'checking',message:`Verifying changed placements · attempt ${(job.attempts||0)+1} of 3.`}});
+            }
+            const bookings = [];
             let expectedRevision=tracker.revision;
             for(let offset=0;offset<rows.length;offset+=500){
                 if(!(await chrome.storage.local.get('reccieAutomation')).reccieAutomation?.afterFinancial)break;
@@ -463,7 +643,7 @@ export async function runReccieAlarm(alarm){
                 const started=Date.now();
                 const updated=await checkRows({placementIds:job.placementIds,financial:true,mode,month:tracker.month,revision:current.revision,rowIds:rows.slice(offset,offset+500).map(row=>row.sourceRow)},cover);
                 if(updated.financialSearch?.searched) searched=true;
-                for(const placement of updated.financialSearch?.found||[]) foundPlacements.add(placement);
+                bookings.push(...(updated.financialSearch?.bookings || []));
                 expectedRevision=updated.revision;
                 const freshRows=rows.slice(offset,offset+500).filter(row=>Date.parse(updated.checks?.[row.sourceRow]?.checkedAt)>=started);
                 checked+=freshRows.length;
@@ -472,10 +652,28 @@ export async function runReccieAlarm(alarm){
                 if(updated.lastAutoUpdate?.error)throw Error(updated.lastAutoUpdate.error);
                 retry ||= freshRows.some(row=>retryableReccieCheck(updated.checks?.[row.sourceRow]));
             }
+            if (mode === 'main' && tracker.source.url && rows.every(row => row.issue)) {
+                bookings.push(...await findChangedBookings(job, placementIds));
+                searched = true;
+            }
+            for (const booking of bookings) foundPlacements.add(booking.placementId);
+            if (mode === 'main') {
+                const missing = await missingMainBookings(tracker, bookings);
+                if (missing.length) {
+                    const month = new Intl.DateTimeFormat('en-GB', {month:'short', timeZone:'UTC'}).format(new Date(job.month + '-01'));
+                    missingNotice = {kind:'missing-main-booking', month:job.month, state:'attention',
+                        message:`This campaign has ${month} ${missing.length === 1 ? 'booking' : 'bookings'} missing from the Reccie Tracker sheet: ${missing.join(', ')}.`};
+                }
+            }
         }
         const missingPlacements=searched&&job.placementIds.some(placement=>!foundPlacements.has(placement));
         retry ||= missingPlacements;
-        await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),kind:'financial',campaignId:job.campaignId,state:pending?'recovering':attention||!checked?'attention':'complete',message:pending?`${checked} D numbers checked; ${pending} save receipt awaiting confirmation.`:checked?`${checked} D numbers checked${attention?`; ${attention} need attention`:''}.`:'No matching assigned rows in a connected tracker report.'}});
+        if (startedJob) await chrome.storage.local.set({reccieAutomationLastRun:{
+            at:new Date().toISOString(),kind:'financial',campaignId:job.campaignId,
+            state:pending?'recovering':attention?'attention':checked?'complete':'skipped',
+            message:pending?`${checked} D numbers checked; ${pending} save receipt awaiting confirmation.`:`${checked} D numbers checked${attention?`; ${attention} need attention`:''}.`,
+            ...missingNotice
+        }});
     }catch(error){retry=/timeout|timed out|network|fetch|\b50[0234]\b/i.test(error.message);await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),kind:'financial',campaignId:job.campaignId,state:'error',message:error.message}});}
     finally{
         if(retry&&(job.attempts||0)<2){
@@ -487,9 +685,9 @@ export async function runReccieAlarm(alarm){
                 const retryMessage=(job.attempts||0)===0
                     ?'Some placements were not found or the check was temporarily unavailable. Retrying in 60 seconds.'
                     :'Some placements were not found or the check was temporarily unavailable. Retrying in 3 minutes (final attempt).';
-                await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),campaignId:job.campaignId,state:'scheduled',due,message:retryMessage}});
+                if (!missingNotice) await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),campaignId:job.campaignId,months:[job.month],state:'scheduled',due,message:retryMessage}});
             }
-        }else{await removeJob(id,job.due);if(retry)await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),campaignId:job.campaignId,state:'attention',message:'Some placements could not be verified after three attempts. Check them manually in Prisma.'}});}
+        }else{await removeJob(id,job.due);if(retry&&!missingNotice)await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),campaignId:job.campaignId,state:'attention',message:'Some placements could not be verified after three attempts. Check them manually in Prisma.'}});}
     }
 }
 async function removeJob(id,due){await queueWrite(async()=>{const jobs=(await chrome.storage.local.get('reccieFinancialJobs')).reccieFinancialJobs||{};if(jobs[id]?.due===due){delete jobs[id];await chrome.storage.local.set({reccieFinancialJobs:jobs});}});}

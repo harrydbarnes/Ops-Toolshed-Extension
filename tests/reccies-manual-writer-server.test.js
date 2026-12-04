@@ -257,3 +257,94 @@ test('a changed Google account is rejected before a write',()=>{
  expect(test.preview(undefined,{requirePerUser:true,expectedEmail:'other@example.com'})).toMatchObject({ok:false,error:'ACCOUNT_CHANGED'});
  expect(test.write).not.toHaveBeenCalled();
 });
+
+describe('syncRecordIdentifiers',()=>{
+ function setupSync(){
+  const mainData=[['Serial Number','Campaign ID Mediaocean','Booking End Date','Reccied','Comments'],['D03120200','CP3G9KS','06/09/2026','No',''],['D03120201','CP3G9KS','06/09/2026','No','']];
+  const earlyData=[['Serial Number','Campaign ID Mediaocean','Booking End Date','Reccied','Comments'],['D09999999','CP99999','06/09/2026','No','']];
+  const records=[['Metadata ID','Sheet ID','Record identity'],[1,1,'D03120200/CP3G9KS/2026-09'],[2,1,'D03120201/CP3G9KS/2026-09'],[3,2,'D09999999/CP99999/2026-09']];
+  const meta=[{id:1,sheetId:1,row:mainData[1]},{id:2,sheetId:1,row:mainData[2]},{id:3,sheetId:2,row:earlyData[1]}];
+  let nextId=4,locked=false;
+  const props=new Map([['MANUAL_WRITES_ENABLED','true'],['AUDIT_SPREADSHEET_ID','audit-book']]);
+  function makeSheet(matrix,id){return {
+   getDataRange:()=>({getDisplayValues:()=>matrix.map(r=>r.map(String)),getValues:()=>matrix.map(r=>[...r]),getFormulas:()=>matrix.map(r=>r.map(()=>''))}),
+   getLastRow:()=>matrix.length,getSheetId:()=>id,getParent:()=>({getSpreadsheetTimeZone:()=> 'Europe/London'}),
+   getRange:(row,col,h=1,w=1)=>({setValues:vals=>{for(let y=0;y<h;y++){matrix[row-1+y]||=[];for(let x=0;x<w;x++)matrix[row-1+y][col-1+x]=vals[y][x];}}})
+  };}
+  const mainSheet=makeSheet(mainData,1),earlySheet=makeSheet(earlyData,2),recordsSheet=makeSheet(records,99);
+  const triggers=[{getHandlerFunction:()=> 'syncRecordIdentifiers'},{getHandlerFunction:()=> 'otherJob'}];
+  const deleteTrigger=jest.fn(t=>{const i=triggers.indexOf(t);if(i>=0)triggers.splice(i,1);});
+  const createdTriggers=[];
+  const batchUpdate=jest.fn(req=>({
+   replies:req.requests.map(r=>{
+    if(r.deleteDeveloperMetadata){
+     const id=r.deleteDeveloperMetadata.dataFilter.developerMetadataLookup.metadataId;
+     const idx=meta.findIndex(m=>m.id===id);if(idx>=0)meta.splice(idx,1);
+     return {};
+    }
+    const loc=r.createDeveloperMetadata.developerMetadata.location.dimensionRange;
+    const matrix=loc.sheetId===1?mainData:earlyData;
+    const id=nextId++;
+    meta.push({id,sheetId:loc.sheetId,row:matrix[loc.startIndex]});
+    return {createDeveloperMetadata:{developerMetadata:{metadataId:id}}};
+   })
+  }));
+  const ctx={
+   Date,
+   PropertiesService:{getScriptProperties:()=>({getProperty:k=>props.get(k)??null,setProperty:(k,v)=>props.set(k,v)})},
+   SpreadsheetApp:{
+    openById:jest.fn(id=>id==='audit-book'?{getSheetByName:n=>n==='Records'?recordsSheet:{getName:()=>n}}:{getSheetByName:n=>n==='Early Reccie report'?earlySheet:mainSheet}),
+    flush:jest.fn()
+   },
+   LockService:{getScriptLock:()=>({tryLock:()=>locked?false:(locked=true),releaseLock:()=>{locked=false;}})},
+   Sheets:{Spreadsheets:{
+    DeveloperMetadata:{search:()=>({matchedDeveloperMetadata:meta.filter(m=>(m.sheetId===1?mainData:earlyData).includes(m.row)).map(m=>({developerMetadata:{metadataId:m.id,location:{dimensionRange:{sheetId:m.sheetId,dimension:'ROWS',startIndex:(m.sheetId===1?mainData:earlyData).indexOf(m.row),endIndex:(m.sheetId===1?mainData:earlyData).indexOf(m.row)+1}}}}))})},
+    batchUpdate
+   }},
+   ScriptApp:{
+    getProjectTriggers:()=>[...triggers],
+    deleteTrigger,
+    newTrigger:fn=>({timeBased:()=>({everyMinutes:mins=>({create:()=>{createdTriggers.push({fn,mins});}})})})
+   }
+  };
+  vm.createContext(ctx);vm.runInContext(source,ctx);
+  return {ctx,mainData,earlyData,records,meta,props,batchUpdate,deleteTrigger,createdTriggers};
+ }
+
+ test('is a no-op with 0 batchUpdate writes when all rows already match',()=>{
+  const s=setupSync();
+  const result=s.ctx.syncRecordIdentifiers();
+  expect(result.modes).toEqual([
+   {mode:'main',created:0,replaced:0,skippedDuplicates:0,unchanged:2},
+   {mode:'early',created:0,replaced:0,skippedDuplicates:0,unchanged:1}
+  ]);
+  expect(s.batchUpdate).not.toHaveBeenCalled();
+  expect(s.props.get('MANUAL_WRITES_ENABLED')).toBe('true');
+ });
+
+ test('tags newly added rows, replaces stale tags, and skips duplicates without disabling writes',()=>{
+  const s=setupSync();
+  s.mainData[2][0]='D03120299';
+  s.mainData.push(['D03120300','CP3G9KS','06/09/2026','No','']);
+  s.mainData.push(['D03120300','CP3G9KS','06/09/2026','No','']);
+  s.earlyData.push(['D08888888','CP88888','06/09/2026','No','']);
+  const result=s.ctx.syncRecordIdentifiers();
+  expect(result.modes).toEqual([
+   {mode:'main',created:1,replaced:1,skippedDuplicates:2,unchanged:1},
+   {mode:'early',created:1,replaced:0,skippedDuplicates:0,unchanged:1}
+  ]);
+  expect(s.props.get('MANUAL_WRITES_ENABLED')).toBe('true');
+  expect(s.meta.find(m=>m.row===s.mainData[2]).id).toBe(4);
+  expect(s.records.some(r=>r[2]==='D03120299/CP3G9KS/2026-09')).toBe(true);
+  expect(s.records.some(r=>r[2]==='D08888888/CP88888/2026-09')).toBe(true);
+ });
+
+ test('installRecordIdentifierSyncTrigger replaces existing sync trigger with 15-minute schedule and runs sync',()=>{
+  const s=setupSync();
+  const res=s.ctx.installRecordIdentifierSyncTrigger();
+  expect(res.intervalMinutes).toBe(15);
+  expect(s.deleteTrigger).toHaveBeenCalledTimes(1);
+  expect(s.createdTriggers).toEqual([{fn:'syncRecordIdentifiers',mins:15}]);
+  expect(res.sync.modes).toHaveLength(2);
+ });
+});

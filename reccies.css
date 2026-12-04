@@ -5,6 +5,10 @@
 /* Keep selectable timing diagnostics within the sidebar at narrow widths. */
 #timing-report{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
 #debug-workers{padding:0;border:0;accent-color:#5b4ba8}#debug-worker-count{font-variant-numeric:tabular-nums}
+.debug-save-row:not(:has(#last-tracker-save:not([hidden]))){display:none}#last-tracker-save:not([hidden]){display:block;margin:0}
+#debug .debug-save-row:has(#last-tracker-save:not([hidden]))+.debug-section,#debug .debug-section+.debug-section{margin-top:12px;padding-top:12px;border-top:1px solid #e6e8ef}
+#debug .debug-section p:last-child,#debug .debug-save-row p:last-child{margin-bottom:0}#debug-scope{margin-top:0}
+#google-connection-result{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;margin:8px 0 0}#google-connection-result:empty{display:none}
 .reccie-status-active,#message.is-verifying{display:flex;align-items:center;gap:9px}
 .reccie-status-text{min-width:0}.reccie-status-tail{display:inline-block;white-space:nowrap}
 .reccie-status-dot{flex:0 0 8px;width:8px;height:8px;border-radius:50%;background:currentColor;animation:reccie-status-pulse 1.5s ease-in-out infinite}
@@ -110,8 +114,13 @@ details.reccie-is-open > summary::before { transform: rotate(45deg); }
 .button-spinner{width:13px;height:13px;border:2px solid rgba(255,255,255,.35);border-top-color:#fff;border-radius:50%;display:inline-block;animation:reccies-spin .75s linear infinite;flex-shrink:0;box-sizing:border-box}
 @keyframes reccies-spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.button-spinner{animation:none}}
-#check-rows.is-verifying{opacity:1 !important;cursor:pointer !important;display:inline-flex;align-items:center;justify-content:center;gap:8px}
-#check-rows.is-verifying.is-cancelling{cursor:wait !important;opacity:.8 !important}
+#check-rows.is-verifying{opacity:1 !important;cursor:wait !important;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+.checkbar-verify-row{display:flex;align-items:stretch;gap:8px}
+.checkbar-verify-row #check-rows{flex:1;min-width:0}
+.stop-verify{flex:0 0 auto;min-width:84px;display:inline-flex;align-items:center;justify-content:center;gap:6px;background:#fff;color:#5b4ba8;border:1px solid #d8d3f0;border-radius:7px;font-weight:600;cursor:pointer;transition:background-color 120ms ease,border-color 120ms ease}
+.stop-verify:hover:not(:disabled){background:#f5f2fc;border-color:#5b4ba8}
+.stop-verify[hidden]{display:none}
+.stop-icon{width:9px;height:9px;border-radius:2px;background:currentColor;display:inline-block;flex-shrink:0}
 
 button.readonly{border:0;cursor:pointer;font-family:inherit;transition:filter 120ms ease,background 120ms ease}button.readonly:hover{filter:brightness(0.93)}button.readonly:focus-visible{outline:2px solid #8b72d6;outline-offset:2px}.automation-title{font-size:13px;font-weight:650;margin:12px 0 6px;color:#3e3952}#sheet-hint{margin:2px 0 6px;font-size:12px}.checkbar-actions{display:flex;align-items:center;gap:8px}.mark-all-ready{font-size:12px;font-weight:600;background:#e5f4eb;color:#216545;border:1px solid #c2e5d1;border-radius:7px;padding:9px 12px;cursor:pointer;white-space:nowrap;transition:background 120ms ease}.mark-all-ready:hover{background:#d5edd1}
 #background-progress,#automation-status{white-space:pre-line;line-height:1.45}
@@ -147,8 +156,11 @@ button.readonly{border:0;cursor:pointer;font-family:inherit;transition:filter 12
 .retry-failed-banner{display:flex;align-items:center;justify-content:space-between;gap:10px;background:#fff5f5;border:1px solid #f4c7c9;border-radius:8px;padding:8px 12px;margin:8px 0;font-size:12px;color:#8c2830}
 #retry-failed-rows{border-color:#e5a7ab;color:#8c2830;font-size:12px;padding:4px 10px}
 .refresh-tracker-inline{border:0;background:transparent;color:#5142a4;text-decoration:underline;font-size:11px;padding:2px 4px;margin-left:6px}
-.multi-select-controls{display:flex;align-items:center;gap:6px;justify-content:flex-end;margin:6px 0}
-.multi-select-toggle,.multi-select-ready{font-size:12px;padding:4px 8px}
+.reccie-results-actions:not(:empty){display:grid;justify-items:end;gap:4px;margin-left:auto}
+.multi-select-controls{display:flex;align-items:center;gap:6px;justify-content:flex-end}
+.reccie-result-action,.multi-select-ready{font-size:12px;padding:4px 8px}
+#sheet-connection :is(input,button):focus-visible{outline-offset:-2px}
+#sheet-connection .csv-drop-label:focus-within{outline:2px solid #8b72d6;outline-offset:-2px}
 .reccie-card.is-selectable{cursor:pointer}
 .reccie-card.is-selectable:hover{border-color:#5b4ba8;background:#f8f7fc}
 .reccie-card.is-selected{border-color:#5b4ba8;background:#f8f7fc;box-shadow:0 0 0 1px #5b4ba8}

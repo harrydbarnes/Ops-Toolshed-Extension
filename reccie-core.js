@@ -111,9 +111,10 @@
      */
     function earlyRows(csv, month) {
         if (month !== currentMonth()) throw new Error('Early Recs uses the current month.');
-        const headers = parseCsv(csv)[0]?.map(value=>clean(value).toLowerCase()) || [];
+        const table = parseCsv(csv);
+        const headers = table[0]?.map(value=>clean(value).toLowerCase()) || [];
         if (headers.filter(value=>value==='booking end date').length !== 1) throw new Error('Early Recs needs one Booking End Date column.');
-        if (parseCsv(csv).length < 2) return {rows:[],reason:'Early Reccie report has no current-month rows.'};
+        if (table.length < 2) return {rows:[],reason:'Early Reccie report has no current-month rows.'};
         const all = importCsv(csv, month), dated = all.map(row=>bookingMonth(row.bookingEndDate));
         const months = new Set(dated.filter(Boolean));
         if (!months.has(month)) return {rows:[],reason:'Early Reccie report has no confirmed current-month booking dates.'};
