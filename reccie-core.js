@@ -12,7 +12,7 @@
         const id = `workers-${concurrency}`;
         return [id, Object.freeze({ id, label: `${concurrency} concurrent campaign checks`, concurrency,
             scheduler: 'continuous-queue-v1', maxCampaigns: 50, maxRows: 500,
-            requestTimeoutMs: 30000, retryLimit: 1, runBudgetMs: 240000 })];
+            requestTimeoutMs: 45000, retryLimit: 1, runBudgetMs: 240000 })];
     })));
     function verificationMethod(id = 'workers-8') {
         if (!Object.prototype.hasOwnProperty.call(verificationMethods, id)) throw new Error('Choose a whole number of workers from 1 to 20.');

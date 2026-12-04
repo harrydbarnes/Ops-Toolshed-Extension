@@ -31,6 +31,7 @@ describe('Read-only reconciliation rules', () => {
     });
     test('comparison methods differ only in their concurrency and retain the default',()=>{
         expect(core.verificationMethod().concurrency).toBe(8);
+        expect(core.verificationMethod().requestTimeoutMs).toBe(45000);
         const options=Array.from({length:20},(_,index)=>index+1).map(number=>core.verificationMethod(`workers-${number}`));
         const settings=options.map(({id,label,concurrency,...rest})=>rest);
         settings.forEach(setting=>expect(setting).toEqual(settings[0]));
@@ -326,7 +327,7 @@ describe('Reccies background reads', () => {
         const detail=state.reccieTracker.lastCheckTiming.campaignsDetail.find(item=>item.campaign===row.campaignId);
         expect(detail).toMatchObject({attempts:1,outcome:'error',retryDisposition:'full-grid-header-timeout',requests:[{phase:'lookup',attempt:1,ok:true},{phase:'grid',attempt:1,ok:false,timeoutPhase:'awaiting-headers'}]});
         expect(state.reccieTracker.lastCheckTiming.retries).toBe(0);
-        expect(state.reccieTracker.checks[2]).toMatchObject({state:'error',message:expect.stringContaining('awaiting response headers')});
+        expect(state.reccieTracker.checks[2]).toMatchObject({state:'error',message:expect.stringContaining('45.0 seconds awaiting response headers')});
         expect(state.reccieTracker.checks[3].state).toBe('ready');
     });
     test('still retries once when a campaign lookup times out',async()=>{
