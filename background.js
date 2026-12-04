@@ -1,4 +1,4 @@
-import {runReccieAlarm,restoreReccieAlarms} from './background/reccies.js';
+import {runReccieAlarm,restoreReccieAlarms,ensureBackgroundSyncAlarms} from './background/reccies.js';
 import { initializeAnnualLeave } from './background/annual-leave.js';
 import { handleHelpGuidesPanelEvent, messageHandlers } from './background/message-handlers.js';
 import { migrateStats } from './background/stats-manager.js';
@@ -6,18 +6,23 @@ import { setupSocialCheckAlarm, pollSocialCampaigns, SOCIAL_CHECK_ALARM } from '
 import { setupApprovalAlarm, pollPendingApprovals, ALARM_NAME as APPROVAL_ALARM_NAME } from './background/approval-polling.js';
 import { expireDiagnosticsIfNeeded, recordDiagnosticEvent } from './background/diagnostics-manager.js';
 import { getLegacyPrismaRedirect } from './background/prisma-url.js';
+import { ABW_PO_ALARM, retryPoWhenPrismaReady, startAutomaticPoPolling, stopAutomaticPoWatch } from './background/abw-po-automatic.js';
+import { clearAbwPoHandoff, getAbwPoPrismaContext, queryAbwPoFromPrismaTab, queryAbwPoFromWorker, rememberAbwPoHandoff, takeAbwPoHandoff } from './background/abw-po-session.js';
 import { recordTimesheetActivity, clearTimesheetActivity } from './background/timesheet-activity.js';
+import { FINANCE_TIMING_ALARM, pollFinanceTimings } from './background/finance-timing.js';
 initializeAnnualLeave();
 import {
   MASTER_FEATURE_KEY,
   AUDIENCE_KEY,
-  featureModeReady,
+  initializeFeatureMode,
   isFeatureModeActive,
   isFeatureModeInitialized,
   isPopupSender,
   reconcileFeatureMode,
   refreshFeatureMode
 } from './background/feature-mode.js';
+
+const featureModeReady = initializeFeatureMode();
 
 chrome.sidePanel?.onOpened?.addListener(info => isFeatureModeActive() && handleHelpGuidesPanelEvent(info, true)
   .catch(error => console.error('Failed to sync opened Help Guides panel:', error)));
@@ -27,7 +32,12 @@ chrome.sidePanel?.onClosed?.addListener(info => isFeatureModeActive() && handleH
 // --- Alarms and Notifications ---
 
 featureModeReady.then(enabled => {
-  if (enabled) { setupApprovalAlarm(); setupSocialCheckAlarm().catch(() => {}); }
+  if (enabled) {
+    setupApprovalAlarm();
+    setupSocialCheckAlarm().catch(() => {});
+    chrome.alarms.create(FINANCE_TIMING_ALARM, { periodInMinutes: 2 });
+    void startAutomaticPoPolling().catch(() => {});
+  }
   else closeFeatureSurfaces();
 });
 
@@ -139,8 +149,12 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   try {
     await featureModeReady;
     if (!isFeatureModeActive()) return;
-    if (alarm.name.startsWith('ops-reccie-financial:')) {
+    if (alarm.name === ABW_PO_ALARM) {
+      await startAutomaticPoPolling();
+    } else if (alarm.name.startsWith('ops-reccie-')) {
       await runReccieAlarm(alarm);
+    } else if (alarm.name === FINANCE_TIMING_ALARM) {
+      await pollFinanceTimings(isFeatureModeActive);
     } else if (alarm.name === 'timesheetReminder') {
       await triggerTimesheetNotification();
     } else if (alarm.name === APPROVAL_ALARM_NAME) {
@@ -263,6 +277,22 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             }
 
             const { action } = request;
+            if (action === 'queryAbwPoFromPrismaTab') {
+                respondOnce(await queryAbwPoFromPrismaTab(request, sender, chrome.tabs, chrome.scripting));
+                return;
+            }
+            if (action === 'queryAbwPoFromWorker') {
+                respondOnce(await queryAbwPoFromWorker(request, sender, chrome.tabs));
+                return;
+            }
+            if (action === 'takeAbwPoHandoff') {
+                respondOnce(await takeAbwPoHandoff(sender, chrome.storage.session));
+                return;
+            }
+            if (action === 'getAbwPoPrismaContext') {
+                respondOnce(await getAbwPoPrismaContext(request, sender, chrome.tabs));
+                return;
+            }
             if (action === 'clearTimesheetActivity' && sender?.url === chrome.runtime.getURL('timesheet-helper.html')) {
                 await clearTimesheetActivity(request.days);
                 respondOnce({ status: 'ok' });
@@ -460,6 +490,7 @@ async function maybeBlockAppLearnPopup(tabId, url, openerTabId) {
 }
 
 chrome.tabs.onCreated.addListener(tab => {
+    void rememberAbwPoHandoff(tab.id, tab.pendingUrl || tab.url, chrome.storage.session);
     if (!isFeatureModeActive()) return;
     if (isMediaoceanUrl(tab.pendingUrl || tab.url)) {
         rememberLoadingMediaoceanTab(tab.id, tab.windowId);
@@ -470,7 +501,11 @@ chrome.tabs.onCreated.addListener(tab => {
         .catch(error => console.error('Unexpected AppLearn popup check failure:', error));
 });
 
+chrome.webNavigation?.onBeforeNavigate.addListener(({ tabId, frameId, url }) => {
+    if (frameId === 0) void rememberAbwPoHandoff(tabId, url, chrome.storage.session);
+}, { url: [{ schemes: ['https'], hostEquals: 'go.mediaocean.com', pathEquals: '/robots.txt' }] });
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    void rememberAbwPoHandoff(tabId, tab.pendingUrl || changeInfo.url, chrome.storage.session);
     const currentUrl = changeInfo.url || tab.url;
     const prismaRedirect = changeInfo.url && getLegacyPrismaRedirect(changeInfo.url);
     if (prismaRedirect) {
@@ -482,6 +517,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
         return;
     }
     if (!isFeatureModeActive()) return;
+    if (changeInfo.url || changeInfo.status === 'complete') retryPoWhenPrismaReady(tab, changeInfo.status === 'complete');
     if (changeInfo.status === 'loading' && isMediaoceanUrl(currentUrl)) {
         rememberLoadingMediaoceanTab(tabId, tab.windowId);
     } else if (changeInfo.status === 'complete' || (changeInfo.url && !isMediaoceanUrl(currentUrl))) {
@@ -516,13 +552,17 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 
 chrome.tabs.onRemoved.addListener(tabId => {
     loadingMediaoceanTabs.delete(tabId);
+    void clearAbwPoHandoff(tabId, chrome.storage.session).catch(() => {});
 });
 
 async function closeFeatureSurfaces() {
+  stopAutomaticPoWatch();
   await Promise.allSettled([
     chrome.alarms.clear('timesheetReminder'),
     chrome.alarms.clear(APPROVAL_ALARM_NAME),
     chrome.alarms.clear(SOCIAL_CHECK_ALARM),
+    chrome.alarms.clear(FINANCE_TIMING_ALARM),
+    chrome.alarms.clear(ABW_PO_ALARM),
     chrome.notifications.clear('timesheetReminder')
   ]);
 
@@ -549,7 +589,9 @@ async function closeFeatureSurfaces() {
 }
 
 async function restoreFeatureResources() {
+  await startAutomaticPoPolling();
   await restoreReccieAlarms();
+  await chrome.alarms.create(FINANCE_TIMING_ALARM, { periodInMinutes: 2 });
   await chrome.sidePanel?.setOptions?.({ path: 'help-guides.html', enabled: true });
   await setupApprovalAlarm();
   await setupSocialCheckAlarm();
@@ -564,6 +606,10 @@ async function restoreFeatureResources() {
 }
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName === 'local' && changes.reccieAutomation && isFeatureModeActive()) {
+    ensureBackgroundSyncAlarms?.(changes.reccieAutomation.newValue).catch(() => {});
+    return;
+  }
   if (areaName === 'sync' && changes.approvalTrackingEnabled && !changes[MASTER_FEATURE_KEY] && !changes[AUDIENCE_KEY]) {
     setupApprovalAlarm().catch(error => console.error('Could not update approval alarm:', error));
     return;

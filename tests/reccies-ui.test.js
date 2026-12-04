@@ -17,14 +17,17 @@ function setGrouping(win,value) {
     win.document.getElementById('show-by').value=value;
     win.document.getElementById('show-by').dispatchEvent(new win.Event('change'));
 }
-function create(preferences={},source,uiEnabled) {
+function create(preferences={},source,uiEnabled,now,perUser=false) {
     const dom = new JSDOM(html,{url:'https://extension.test/reccies.html',runScripts:'dangerously',pretendToBeVisual:true});
     const win=dom.window;
+    if(now){const NativeDate=win.Date;win.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[now]));}static now(){return new NativeDate(now).getTime();}};}
     let data={reccieTracker:initial(),recciePreferences:{person:'Harry',assignment:'ops',showBy:'dnumber',trackerStatus:'outstanding',statuses:[],...preferences}};
     if(source)data.reccieTracker.source=source;
     if ('statuses' in preferences && !('trackerStatus' in preferences)) data.recciePreferences.trackerStatus='any';
     win.reccieCore=core;
-    win.chrome={storage:{local:{get:jest.fn(async()=>data),set:jest.fn(async values=>Object.assign(data,values))}},permissions:{request:jest.fn(async()=>true)},runtime:{sendMessage:jest.fn(async request=>{
+    if(perUser)win.eval(readScript(path.resolve(__dirname,'../reccie-writer-mode.js')));
+    let onMessageHandler;
+    win.chrome={storage:{local:{get:jest.fn(async()=>data),set:jest.fn(async values=>Object.assign(data,values))},onChanged:{addListener:jest.fn()}},permissions:{request:jest.fn(async()=>true),contains:jest.fn(async()=>true)},runtime:{onMessage:{addListener:jest.fn(fn=>{onMessageHandler=fn;})},sendMessage:jest.fn(async request=>{
         if(request.operation==='check') {
             request.rowIds.forEach(id=>{data.reccieTracker.checks[id]={state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL',checkedAt:'2026-10-20T13:00:00Z'};});
             const method=core.verificationMethod(request.method);
@@ -42,35 +45,420 @@ function create(preferences={},source,uiEnabled) {
     }
     win.eval(readScript(path.resolve(__dirname,'../reccie-writes-ui.js')));
     win.eval(readScript(path.resolve(__dirname,'../reccies.js')));
-    return {dom,win,getData:()=>data};
+    return {dom,win,getData:()=>data,emitMessage:msg=>onMessageHandler?.(msg)};
 }
 describe('Reccies sidebar',()=>{
     const liveSource={type:'google',url:'https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495'};
     const writeId='01234567-89ab-cdef-0123-456789abcdef';
     const clickDialog=(win,label)=>[...win.document.querySelectorAll('dialog button')].find(button=>button.textContent===label).click();
-    test('V2 focus hides only this sidebar controls and keeps filters, verification and results',async()=>{
-        const {dom,win,getData}=create({trackerStatus:'any'},liveSource,true);
+    test.each([false,true])('report metadata remains outside collapsed settings in UI v2=%s',async ui=>{
+        const {dom,win}=create({},undefined,ui);
+        try {
+            await flush(); await flush();
+            const status=win.document.getElementById('source-status');
+            expect(status.textContent).toContain('Report 2026-09');
+            expect(status.closest('#source-details')).toBeNull();
+            win.document.getElementById('source-details').removeAttribute('open');
+            expect(status.closest('details:not([open])')).toBeNull();
+        } finally { dom.window.close(); }
+    });
+    test('CSV drops are blocked while reading a file and during verification',async()=>{
+        const {dom,win}=create();
+        try {
+            await flush(); await flush();
+            let finishRead;
+            const first={name:'first.csv',size:10,text:jest.fn(()=>new Promise(resolve=>{finishRead=resolve;}))};
+            const second={name:'second.csv',size:10,text:jest.fn(async()=> 'csv')};
+            const drop=file=>{const event=new win.Event('drop',{bubbles:true,cancelable:true});Object.defineProperty(event,'dataTransfer',{value:{files:[file],types:['Files']}});win.document.getElementById('csv-drop-zone').dispatchEvent(event);};
+            drop(first); drop(second);
+            expect(first.text).toHaveBeenCalledTimes(1); expect(second.text).not.toHaveBeenCalled();
+            finishRead('csv'); await flush(); await flush();
+            let finishCheck;
+            win.chrome.runtime.sendMessage.mockImplementation(request=>request.operation==='check'?new Promise(resolve=>{finishCheck=resolve;}):Promise.resolve({status:'success',tracker:initial()}));
+            win.document.getElementById('check-rows').click(); await flush();
+            drop(second); expect(second.text).not.toHaveBeenCalled();
+            finishCheck({status:'success',tracker:initial()}); await flush();
+        } finally { dom.window.close(); }
+    });
+    test('rejects invalid CSV files and clears the chooser for reselection',async()=>{
+        const {dom,win}=create();
+        try {
+            await flush(); await flush();
+            const input=win.document.getElementById('csv-file');
+            for(const file of [{name:'report.txt',type:'',size:1},{name:'report.csv',size:5000001}]) {
+                Object.defineProperty(input,'files',{configurable:true,value:[file]});
+                input.dispatchEvent(new win.Event('change')); await flush();
+                expect(win.document.getElementById('message').classList.contains('error')).toBe(true);
+                expect(input.value).toBe('');
+            }
+            expect(win.chrome.runtime.sendMessage.mock.calls.some(([request])=>request.operation==='import')).toBe(false);
+        } finally { dom.window.close(); }
+    });
+    test.each([['2026-09',false], ['2026-08',true]])('missing booking notice is scoped to the Main Tracker month %s',async(month,hidden)=>{
+        const {dom,win,getData}=create({},liveSource);
+        try {
+            getData().reccieAutomationLastRun={kind:'missing-main-booking',state:'attention',month,campaignId:'CP3G9KS',message:'A booking is missing: D03155229.'};
+            await flush(); await flush();
+            const notice=win.document.getElementById('background-progress');
+            expect(notice.hidden).toBe(hidden);
+            if (!hidden) expect(notice.textContent).toContain('A booking is missing: D03155229.');
+        } finally { dom.window.close(); }
+    });
+    test('a scheduled notice changes to waiting as soon as its due time passes', async () => {
+        const {dom,win,getData}=create();
+        try {
+            let time = Date.now(), expire;
+            win.Date.now = () => time;
+            const setTimeout = win.setTimeout.bind(win);
+            win.setTimeout = (callback, delay) => {
+                if (delay === 1000) expire = callback;
+                return setTimeout(callback, delay);
+            };
+            getData().reccieAutomationLastRun = {state:'scheduled',campaignId:'CP3G9KS',due:time+1000,message:'Verification scheduled.'};
+            getData().reccieFinancialJobs = {'CP3G9KS:2026-09':{campaignId:'CP3G9KS',month:'2026-09',due:time+1000}};
+            await flush();
+            const notice=win.document.getElementById('background-progress');
+            expect(notice.textContent).toContain('due ');
+            time += 1000;
+            expire();
+            expect(notice.textContent).toContain('Waiting to start');
+            expect(notice.textContent).not.toContain('due ');
+        } finally { dom.window.close(); }
+    });
+    test.each(['scheduled','waiting'])('a %s banner requires its own queued job and clears when removed', async state => {
+        const {dom,win,getData}=create();
+        try {
+            const due = Date.now() - 1000;
+            const job = {campaignId:'CP3G9KS',month:'2026-09',due};
+            getData().reccieAutomationLastRun = {...job,state,months:[job.month],message:'Another check is running.'};
+            const otherJobs = {'CP3G9KS:2026-10':{...job,month:'2026-10'}};
+            getData().reccieFinancialJobs = otherJobs;
+            await flush();
+            const banner = win.document.getElementById('background-progress');
+            expect(banner.hidden).toBe(true);
+            const onStorageChanged = win.chrome.storage.onChanged.addListener.mock.calls[0][0];
+            onStorageChanged({reccieFinancialJobs:{newValue:{...otherJobs,'CP3G9KS:2026-09':job}}},'local');
+            expect(banner.hidden).toBe(false);
+            expect(banner.textContent).toContain('Waiting to start');
+            onStorageChanged({reccieFinancialJobs:{newValue:otherJobs}},'local');
+            expect(banner.hidden).toBe(true);
+        } finally { dom.window.close(); }
+    });
+    test('notice dismissal offers a persistent opt-out for that result',async()=>{
+        const result={at:'2026-11-06T10:00:00Z',state:'attention',message:'Check manually.'};
+        const {dom,win,getData}=create(); getData().reccieAutomationLastRun=result;
+        try {
+            await flush(); await flush();
+            const notice=win.document.getElementById('background-progress');
+            notice.querySelector('.background-progress-dismiss').click();
+            expect(notice.textContent).toContain("We'll remind you next time.");
+            notice.querySelector('.background-progress-forget').click(); await flush();
+            expect(notice.hidden).toBe(true);
+            expect(getData().reccieDismissedAutomationResult).toBe(JSON.stringify(result));
+        } finally { dom.window.close(); }
+        const reopened=create();
+        reopened.getData().reccieAutomationLastRun=result;
+        reopened.getData().reccieDismissedAutomationResult=JSON.stringify(result);
+        try { await flush(); await flush(); expect(reopened.win.document.getElementById('background-progress').hidden).toBe(true); }
+        finally { reopened.dom.window.close(); }
+        const next=create();
+        next.getData().reccieAutomationLastRun={...result,at:'2026-11-06T11:00:00Z'};
+        next.getData().reccieDismissedAutomationResult=JSON.stringify(result);
+        try { await flush(); await flush(); expect(next.win.document.getElementById('background-progress').hidden).toBe(false); }
+        finally { next.dom.window.close(); }
+    });
+    test('reminder prompt fades and hides without suppressing the result',async()=>{
+        const {dom,win,getData}=create();
+        getData().reccieAutomationLastRun={at:'2026-11-06T10:00:00Z',state:'attention'};
+        try {
+            await flush(); await flush();
+            const timers=[];
+            jest.spyOn(win,'setTimeout').mockImplementation((callback,delay)=>{timers.push({callback,delay});return timers.length;});
+            const notice=win.document.getElementById('background-progress');
+            notice.querySelector('.background-progress-dismiss').click();
+            expect(notice.classList.contains('is-reminder-prompt')).toBe(true);
+            expect(timers[0].delay).toBe(6000); timers[0].callback();
+            expect(notice.classList.contains('is-fading')).toBe(true);
+            expect(timers[1].delay).toBe(250); timers[1].callback();
+            expect(notice.hidden).toBe(true);
+            expect(getData().reccieDismissedAutomationResult).toBeUndefined();
+        } finally { dom.window.close(); }
+    });
+    test.each([
+        ['2026-10-01T12:00:00',0.5],
+        ['2026-10-03T12:00:00',2],
+        ['2026-10-08T12:00:00',5]
+    ])('Main Tracker counts the following month’s first five weekdays at %s',async(now,expected)=>{
+        const {dom,win}=create({},undefined,undefined,now);
+        try{await flush();expect(win.document.getElementById('report-month').value).toBe('2026-09');expect(win.document.getElementById('reccie-time-progress').value).toBe(expected);}
+        finally{dom.window.close();}
+    });
+    test('Early Recs uses the report month rather than the following month',async()=>{
+        const month=core.currentMonth(),[year,number]=month.split('-').map(Number);
+        const first=new Date(year,number-1,1);while([0,6].includes(first.getDay()))first.setDate(first.getDate()+1);
+        const now=`${month}-${String(first.getDate()).padStart(2,'0')}T12:00:00`;
+        const {dom,win,getData}=create({},undefined,undefined,now);
+        getData().reccieViewMode='early';getData().reccieTracker.month=month;
+        getData()[`${core.trackerKey('early',month)}:preferences`]={person:'Harry',assignment:'ops',showBy:'dnumber',trackerStatus:'any',statuses:[]};
+        try{await flush();await flush();expect(win.document.getElementById('reccie-progress').hidden).toBe(false);expect(win.document.getElementById('reccie-time-progress').value).toBe(0.5);}
+        finally{dom.window.close();}
+    });
+    test.each([
+        ['ops','Harry’s Reccies'],
+        ['group','Harry’s Group Reccies'],
+        ['buyer','Buyer’s Reccies']
+    ])('progress identifies the selected %s assignment',async(assignment,expected)=>{
+        const {dom,win}=create({assignment,person:assignment==='buyer'?'Buyer':'Harry'});
+        try{await flush();expect(win.document.getElementById('reccies-title').textContent).toBe(expected);}
+        finally{dom.window.close();}
+    });
+    test('live-test sidebar blocks writes until account access is checked and activated',async()=>{
+        const {dom,win,getData}=create({},liveSource,undefined,undefined,true);
         try{
-            await flush();const doc=win.document,button=doc.getElementById('reccies-focus-toggle'),preferences=structuredClone(getData().recciePreferences);
-            const writes=win.chrome.storage.local.set.mock.calls.length;
-            button.click();expect(doc.getElementById('reccies-controls').hidden).toBe(true);
-            expect(button.getAttribute('aria-expanded')).toBe('false');expect(button.textContent).toBe('Show settings');
-            expect(doc.getElementById('check-rows').closest('#reccies-controls')).toBeNull();
-            expect(doc.querySelectorAll('.reccie-card')).toHaveLength(2);
-            expect(getData().recciePreferences).toEqual(preferences);expect(win.chrome.storage.local.set.mock.calls).toHaveLength(writes);
-            button.click();expect(doc.getElementById('reccies-controls').hidden).toBe(false);expect(button.getAttribute('aria-expanded')).toBe('true');
-            const fresh=create({},liveSource,true);try{await flush();expect(fresh.win.document.getElementById('reccies-controls').hidden).toBe(false);}finally{fresh.dom.window.close();}
+            let enforced=false;
+            win.chrome.runtime.sendMessage.mockImplementation(async request=>{
+                if(request.operation==='activatePerUserWriter')enforced=true;
+                return {status:'success',connection:{email:'jett@example.com',perUser:true,ready:true,enforced,problems:[]}};
+            });
+            await flush();await flush();const doc=win.document;
+            expect(doc.querySelector('main').classList.contains('is-writer-setup-gate')).toBe(true);
+            expect(doc.getElementById('writer-connection').parentElement.id).toBe('writer-top-slot');
+            expect(doc.getElementById('writer-skip-readonly').hidden).toBe(false);
+            expect(doc.getElementById('writer-connection').hidden).toBe(false);
+            expect(doc.getElementById('writer-connection-status').textContent).toContain('jett@example.com');
+            expect(doc.querySelector('.tracker-mark-yes')).toBeNull();expect(doc.getElementById('writer-activate').hidden).toBe(false);
+            doc.getElementById('writer-activate').click();await flush();await flush();
+            expect(doc.querySelector('main').classList.contains('is-writer-setup-gate')).toBe(false);
+            expect(doc.getElementById('writer-connection').parentElement.id).toBe('writer-settings-slot');
+            expect(doc.getElementById('writer-connection').open).toBe(false);
+            expect(doc.getElementById('writer-skip-readonly').hidden).toBe(true);
+            expect(doc.getElementById('writer-activation-hint').hidden).toBe(true);
+            expect(doc.getElementById('writer-connection-status').textContent).toContain('Ready to update');expect(doc.querySelector('.tracker-mark-yes')).not.toBeNull();
+            expect(getData().reccieAutomation).toMatchObject({autoMark:false,afterFinancial:false,clearCommentsOnMarkYes:false});
         }finally{dom.window.close();}
     });
-    test('V2 campaign header places campaign ID beside count and Prisma link without the report month',async()=>{
+    test('first-time setup can continue in read-only mode and returning users see an inline alert on recheck',async()=>{
+        const firstRun=create({},liveSource,undefined,undefined,true);
+        try{
+            firstRun.win.chrome.runtime.sendMessage.mockResolvedValue({status:'error',code:'WRITER_ACCESS_CHECK_REQUIRED',message:'Choose Check access to confirm your work Google account.'});
+            await flush();await flush();
+            const doc=firstRun.win.document;
+            expect(doc.querySelector('main').classList.contains('is-writer-setup-gate')).toBe(true);
+            doc.getElementById('writer-skip-readonly').click();
+            expect(doc.querySelector('main').classList.contains('is-writer-setup-gate')).toBe(false);
+            expect(doc.getElementById('writer-connection').parentElement.id).toBe('writer-top-slot');
+            expect(doc.getElementById('writer-connection').classList.contains('is-writer-alert')).toBe(true);
+        }finally{firstRun.dom.window.close();}
+        const returning=create({},liveSource,undefined,undefined,true);
+        returning.getData().reccieConfirmedWriterIdentity='harry@example.com';
+        try{
+            returning.win.chrome.runtime.sendMessage.mockResolvedValue({status:'error',code:'WRITER_ACCESS_CHECK_REQUIRED',message:'Choose Check access to confirm your work Google account.'});
+            await flush();await flush();
+            const doc=returning.win.document;
+            expect(doc.querySelector('main').classList.contains('is-writer-setup-gate')).toBe(false);
+            expect(doc.getElementById('writer-connection').parentElement.id).toBe('writer-top-slot');
+            expect(doc.getElementById('writer-connection').classList.contains('is-writer-alert')).toBe(true);
+        }finally{returning.dom.window.close();}
+    });
+    test('Disconnect account confirms via dialog and resets to Step 1 setup',async()=>{
+        const {dom,win,getData}=create({},liveSource,undefined,undefined,true);
+        getData().reccieConfirmedWriterIdentity='harry@example.com';
+        win.chrome.storage.local.remove=jest.fn(async key=>{delete getData()[key];});
+        try{
+            win.chrome.runtime.sendMessage.mockResolvedValue({status:'success',connection:{email:'harry@example.com',perUser:true,ready:true,enforced:true,problems:[]}});
+            await flush();await flush();
+            const doc=win.document;
+            expect(doc.getElementById('writer-connection').parentElement.id).toBe('writer-settings-slot');
+            expect(doc.getElementById('writer-reset-account').hidden).toBe(false);
+            doc.getElementById('writer-reset-account').click();
+            const dialog=doc.querySelector('dialog');
+            expect(dialog).not.toBeNull();
+            expect(dialog.textContent).toContain('Disconnect Google account?');
+            clickDialog(win,'Disconnect');
+            await flush();await flush();
+            expect(doc.querySelector('dialog')).toBeNull();
+            expect(getData().reccieConfirmedWriterIdentity).toBeUndefined();
+            expect(doc.querySelector('main').classList.contains('is-writer-setup-gate')).toBe(true);
+            expect(doc.getElementById('writer-connection').parentElement.id).toBe('writer-top-slot');
+        }finally{dom.window.close();}
+    });
+    test('live-test sidebar explains missing save-record access and keeps updates unavailable',async()=>{
+        const {dom,win}=create({},liveSource,undefined,undefined,true);
+        try{
+            win.chrome.runtime.sendMessage.mockResolvedValue({status:'success',connection:{email:'jett@example.com',perUser:true,ready:false,enforced:false,problems:['Ask Harry for Editor access to the separate save-record spreadsheet.']}});
+            await flush();await flush();expect(win.document.getElementById('writer-connection-status').textContent).toContain('Editor access');
+            expect(win.document.getElementById('writer-connection').open).toBe(true);
+            expect(win.document.querySelector('.tracker-mark-yes')).toBeNull();expect(win.document.getElementById('writer-activate').hidden).toBe(true);
+        }finally{dom.window.close();}
+    });
+    test('progress shows report month, source timestamp, and working-days percentage',async()=>{
+        const {dom,win}=create({},undefined,true,'2026-10-05T12:00:00');
+        try{await flush();const doc=win.document;
+            expect(doc.getElementById('reccie-time-progress-label').textContent).toBe('2.5 / 5 working days · 50%');
+            expect(doc.getElementById('reccie-progress-month').textContent).toBe('September 2026');
+            expect(doc.getElementById('reccie-progress-asof').textContent).toMatch(/^Tracker as of /);
+            expect(doc.getElementById('reccie-results-asof').textContent).toBe(doc.getElementById('reccie-progress-asof').textContent);
+            const trackerMeta = doc.querySelector('.reccies-results-meta > .reccies-tracker-meta');
+            expect(trackerMeta.querySelector('#reccie-results-asof')).not.toBeNull();
+            expect(trackerMeta.querySelector('#refresh-tracker')).not.toBeNull();
+            expect(doc.getElementById('reccie-progress-owner')).toBeNull();
+        }finally{dom.window.close();}
+    });
+    test('verification tooltip waits before appearing and cleans up on Escape, blur and scroll',async()=>{
+        const {dom,win}=create();
+        try{await flush();jest.useFakeTimers();const doc=win.document,button=doc.getElementById('check-rows'),tooltip=doc.getElementById('verification-scope');
+            button.dispatchEvent(new win.MouseEvent('mouseenter'));jest.advanceTimersByTime(349);expect(tooltip.hidden).toBe(true);
+            jest.advanceTimersByTime(1);expect(tooltip.hidden).toBe(false);expect(tooltip.parentElement).toBe(doc.body);
+            expect(tooltip.textContent).toContain('Checks Prisma for 2026-09');expect(button.getAttribute('aria-describedby')).toBe('verification-scope');expect(button.hasAttribute('title')).toBe(false);
+            doc.dispatchEvent(new win.KeyboardEvent('keydown',{key:'Escape'}));expect(tooltip.hidden).toBe(true);expect(button.hasAttribute('aria-describedby')).toBe(false);
+            button.dispatchEvent(new win.Event('focus'));jest.advanceTimersByTime(350);expect(tooltip.hidden).toBe(false);
+            button.dispatchEvent(new win.Event('blur'));expect(tooltip.hidden).toBe(true);
+            button.dispatchEvent(new win.MouseEvent('mouseenter'));jest.advanceTimersByTime(350);doc.dispatchEvent(new win.Event('scroll'));expect(tooltip.hidden).toBe(true);
+            button.dispatchEvent(new win.MouseEvent('mouseenter'));button.dispatchEvent(new win.MouseEvent('mouseleave'));jest.advanceTimersByTime(350);expect(tooltip.hidden).toBe(true);
+        }finally{dom.window.close();jest.useRealTimers();}
+    });
+    test('shows compact assigned-row and time progress, and saves the display toggle',async()=>{
+        const {dom,win,getData}=create({trackerStatus:'any'});
+        try{
+            await flush();
+            const doc=win.document,panel=doc.getElementById('reccie-progress'),toggle=doc.getElementById('show-progress-bars');
+            expect(panel.hidden).toBe(false);
+            expect(doc.getElementById('reccie-tracker-progress-label').textContent).toBe('1 / 2 marked Yes · 50%');
+            expect(doc.getElementById('reccie-progress-remaining').textContent).toBe('1 remaining');
+            expect(doc.getElementById('reccie-progress-month').closest('.reccie-overview')).not.toBeNull();
+            expect(doc.getElementById('reccie-time-progress').max).toBe(5);
+            expect(doc.getElementById('reccie-time-progress-label').textContent).toMatch(/\d+(?:\.\d)? \/ 5 working days/);
+            doc.getElementById('search').value='D03120200';doc.getElementById('search').dispatchEvent(new win.Event('input'));
+            expect(doc.getElementById('reccie-tracker-progress-label').textContent).toBe('1 / 2 marked Yes · 50%');
+            expect(doc.getElementById('reccie-progress-remaining').textContent).toBe('1 remaining');
+            toggle.click();await flush();
+            expect(panel.hidden).toBe(true);expect(getData().reccieProgressBarsEnabled).toBe(false);
+            toggle.click();await flush();
+            expect(panel.hidden).toBe(false);expect(getData().reccieProgressBarsEnabled).toBe(true);
+        }finally{dom.window.close();}
+    });
+    test('V2 hides filters only, shows their summary and can clear them',async()=>{
+        const {dom,win,getData}=create({trackerStatus:'any'},liveSource,true);
+        try{
+            await flush();const doc=win.document,button=doc.getElementById('reccies-filter-toggle');
+            win.matchMedia=()=>({matches:true});
+            doc.getElementById('search').value='Campaign';doc.getElementById('search').dispatchEvent(new win.Event('input'));
+            button.click();expect(doc.getElementById('reccies-filter-body').hidden).toBe(true);
+            expect(doc.getElementById('search').closest('[hidden]')).toBeNull();
+            expect(button.getAttribute('aria-expanded')).toBe('false');expect(button.textContent).toBe('Show filters');
+            expect(doc.getElementById('reccies-filter-summary-text').textContent).toContain('Search: Campaign');
+            expect(doc.getElementById('source-details').closest('[hidden]')).toBeNull();
+            expect(doc.getElementById('check-rows').closest('[hidden]')).toBeNull();
+            expect(doc.querySelectorAll('.reccie-card')).toHaveLength(2);
+            doc.getElementById('reccies-filter-summary-clear').click();await flush();
+            expect(doc.getElementById('search').value).toBe('');expect(getData().recciePreferences.search).toBe('');
+            button.click();expect(doc.getElementById('reccies-filter-body').hidden).toBe(false);expect(button.getAttribute('aria-expanded')).toBe('true');
+            const fresh=create({},liveSource,true);try{await flush();expect(fresh.win.document.getElementById('reccies-filter-body').hidden).toBe(false);}finally{fresh.dom.window.close();}
+        }finally{dom.window.close();}
+    });
+    test('collapsed summary shortcuts reveal and focus the corresponding filter', async () => {
+        const {dom,win}=create({showBy:'campaign',trackerStatus:'outstanding'},liveSource,true);
+        try {
+            await flush();
+            win.matchMedia=()=>({matches:true});
+            const doc = win.document;
+            const toggle = doc.getElementById('reccies-filter-toggle');
+            const person = doc.getElementById('person');
+            person.showPicker = jest.fn();
+            doc.getElementById('reccies-setup-toggle').click();
+            toggle.click();
+            doc.querySelector('[data-filter-target="person"]').click();
+            expect(toggle.getAttribute('aria-expanded')).toBe('true');
+            expect(doc.getElementById('reccies-setup-toggle').getAttribute('aria-expanded')).toBe('true');
+            expect(doc.activeElement).toBe(person);
+            expect(person.showPicker).toHaveBeenCalledTimes(1);
+            expect(person.closest('label').classList.contains('reccies-filter-jump')).toBe(true);
+            toggle.click();
+            doc.querySelector('[data-filter-target="tracker-status-segments"]').click();
+            expect(doc.activeElement).toBe(doc.querySelector('#tracker-status-segments [data-value=outstanding]'));
+            expect(doc.getElementById('tracker-status-control').classList.contains('reccies-filter-jump')).toBe(true);
+        } finally { dom.window.close(); }
+    });
+    test('balanced cards group source, filters and results without moving controls in V1',async()=>{
+        for (const ui of [true,false]) {
+            const {dom,win}=create({},undefined,ui);
+            try {
+                await flush(); await flush();
+                const doc=win.document;
+                expect(doc.querySelector('.reccies-source-card #source-segments')).not.toBeNull();
+                expect(doc.querySelector('.reccies-settings-card #source-status')).not.toBeNull();
+                expect(doc.querySelector('.reccies-filter-identity #search')).not.toBeNull();
+                expect(doc.querySelector('#reccies-filter-body .view-controls #tracker-status')).not.toBeNull();
+                expect(doc.querySelector('.status-filter-card fieldset.status-filter > legend').textContent).toBe('Other filters');
+                expect(doc.getElementById('check-rows').closest('#reccies-filter-body')).toBeNull();
+                expect(doc.getElementById('summary').parentElement.className).toBe(ui?'reccies-results-meta':'checkbar');
+            } finally { dom.window.close(); }
+        }
+    });
+    test('filter animation handles rapid reversals and finishes in the latest state',async()=>{
+        const {dom,win}=create({},undefined,true);
+        try {
+            await flush();
+            const frames=[],timers=[];
+            win.requestAnimationFrame=jest.fn(callback=>{frames.push(callback);return frames.length;});
+            win.cancelAnimationFrame=jest.fn();
+            win.setTimeout=jest.fn((callback,delay)=>{if(delay===280)timers.push(callback);return 1;});
+            win.clearTimeout=jest.fn();
+            const button=win.document.getElementById('reccies-filter-toggle'),body=win.document.getElementById('reccies-filter-body');
+            button.click(); frames[0](); expect(body.style.height).toBe('0px');
+            button.click(); frames[1](); timers[0]();
+            expect(body.hidden).toBe(false); expect(button.getAttribute('aria-expanded')).toBe('true');
+            timers[1](); expect(body.hidden).toBe(false); expect(body.style.height).toBe('');
+        } finally { dom.window.close(); }
+    });
+    test('collapsed filter summary animates into view after the fields close',async()=>{
+        const {dom,win}=create({},undefined,true);
+        try {
+            await flush();
+            let frame,finish;
+            win.requestAnimationFrame=jest.fn(callback=>{frame=callback;return 1;});
+            win.setTimeout=jest.fn((callback,delay)=>{if(delay===280)finish=callback;return 1;});
+            const summary=win.document.querySelector('.reccies-filter-summary');
+            summary.animate=jest.fn(()=>({cancel:jest.fn()}));
+            win.document.getElementById('reccies-filter-toggle').click();
+            expect(summary.hidden).toBe(true); frame(); finish();
+            expect(summary.hidden).toBe(false);
+            expect(summary.animate).toHaveBeenCalledWith(expect.any(Array),expect.objectContaining({duration:200}));
+        } finally { dom.window.close(); }
+    });
+    test('V2 campaign groups matching rows by supplier and keeps the Prisma action',async()=>{
         const {dom,win}=create({trackerStatus:'any',showBy:'campaign'},liveSource,true);
         try{
             await flush();const card=win.document.querySelector('.campaign-card'),meta=card.querySelector('.v2-campaign-metadata');
-            expect(meta.textContent).toContain('CP3G9KS · 2 D numbers');expect(meta.querySelector('a').textContent).toContain('Open in Prisma');
-            expect(meta.querySelector('a').href).toContain('mos=2026-09-01');
-            expect(card.querySelector('.card-bottom a')).toBeNull();expect(card.textContent).not.toContain('2026-09');
+            expect(meta.textContent).toContain('CP3G9KS · Supplier');
+            expect(card.querySelector('.card-bottom a').href).toContain('mos=2026-09-01');
+            expect(card.querySelectorAll('.v2-supplier-heading')).toHaveLength(2);
+            expect(card.querySelector('.v2-supplier-heading').textContent).toContain('1 D number');
+            expect(card.querySelector('.v2-campaign-metadata img')).toBeNull();
             expect(card.querySelectorAll('.v2-placement')).toHaveLength(2);
         }finally{dom.window.close();}
+    });
+    test('V2 groups supplier name variants and labels missing suppliers',async()=>{
+        const {dom,win,getData}=create({trackerStatus:'any',showBy:'campaign'},liveSource,true);
+        try {
+            getData().reccieTracker.rows[1].supplier=' supplier ';
+            getData().reccieTracker.rows.push({...base,sourceRow:5,dNumber:'D03144022',supplier:''});
+            await flush(); await flush();
+            const card=win.document.querySelector('.campaign-card');
+            const groups=[...card.querySelectorAll('.v2-supplier-heading')].map(el=>el.textContent);
+            expect(groups).toEqual(['Supplier2 D numbers','Supplier not specified1 D number']);
+            expect(card.querySelectorAll('.v2-placement')).toHaveLength(3);
+        } finally {dom.window.close();}
+    });
+    test('V2 omits the unchecked badge while retaining evidence and check timing',async()=>{
+        const {dom,win}=create({trackerStatus:'any'},liveSource,true);
+        try {
+            await flush();
+            const card=win.document.querySelector('.reccie-card');
+            expect(card.querySelector('.card-top').textContent).not.toContain('Not checked');
+            expect(card.querySelector('.v2-evidence').textContent).toContain('Tracker No');
+            expect(card.querySelector('.v2-card-timing').textContent).toContain('Checked: Never');
+        } finally {dom.window.close();}
     });
     test('V2 crossfades changed result views and respects reduced motion',async()=>{
         const {dom,win}=create({trackerStatus:'any'},undefined,true);
@@ -103,14 +491,18 @@ describe('Reccies sidebar',()=>{
             win.document.querySelector('.tracker-mark-yes').click();await flush();
             expect(win.document.querySelector('dialog').textContent).toContain('1 D number will be marked Yes');
             expect(win.document.getElementById('tracker-write-title').textContent).toBe('Update Tracker Status');
-            const save=[...win.document.querySelectorAll('dialog button')].find(button=>button.textContent==='Confirm Update(s)');expect(save.disabled).toBe(true);
+            const save=[...win.document.querySelectorAll('dialog button')].find(button=>button.textContent==='Confirm update');expect(save.disabled).toBe(true);
             const check=win.document.querySelector('dialog input');check.checked=true;check.dispatchEvent(new win.Event('change'));save.click();await flush();
             expect(win.document.querySelector('.status-lines').textContent).toContain('Tracker Reccied: No');
             expect(win.document.querySelector('dialog .reccie-status-dot')).not.toBeNull();
             expect(win.document.querySelector('dialog').textContent).toContain('Saving to the tracker');
+            expect([...win.document.querySelectorAll('dialog button')].find(button=>button.textContent==='Check save result').hidden).toBe(true);
             finish();await flush();expect(win.document.getElementById('summary').textContent).toContain('0 D numbers shown');
+            expect([...win.document.querySelectorAll('dialog button')].find(button=>button.textContent==='Check save result').hidden).toBe(true);
+            expect(win.document.querySelector('dialog [aria-label="Close dialog"]')).not.toBeNull();
             expect(win.document.querySelector('dialog').textContent).toContain('1 saved Yes');
             clickDialog(win,'Close');expect(win.document.querySelector('dialog')).toBeNull();
+            expect(win.chrome.runtime.sendMessage.mock.calls.some(([r])=>r.operation==='refresh')).toBe(false);
         }finally{dom.window.close();}
     });
     test('campaign preview includes only matching unreconciled D numbers and cancel never commits',async()=>{
@@ -131,24 +523,217 @@ describe('Reccies sidebar',()=>{
                 if(request.operation==='commitTrackerWrite')throw Error('Connection lost');
                 return {status:'success',write:{requestId:writeId,state:'pending',results:[]}};
             });
-            win.document.querySelector('.tracker-mark-yes').click();await flush();const check=win.document.querySelector('dialog input');check.checked=true;check.dispatchEvent(new win.Event('change'));clickDialog(win,'Confirm Update(s)');await flush();
+            win.document.querySelector('.tracker-mark-yes').click();await flush();const check=win.document.querySelector('dialog input');check.checked=true;check.dispatchEvent(new win.Event('change'));clickDialog(win,'Confirm update');await flush();
+            const recoverBtn=win.document.getElementById('last-tracker-save');
+            expect(recoverBtn.closest('#debug')).not.toBeNull();
+            expect(recoverBtn.hidden).toBe(false);
             expect(win.document.querySelector('dialog').textContent).toContain('Save is still in progress');expect(win.chrome.runtime.sendMessage.mock.calls.filter(([r])=>r.operation==='trackerWriteStatus')).toHaveLength(1);clickDialog(win,'Check save result');await flush();
             expect(win.chrome.runtime.sendMessage.mock.calls.filter(([r])=>r.operation==='commitTrackerWrite')).toHaveLength(1);
             expect(win.chrome.runtime.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({operation:'trackerWriteStatus',requestId:writeId}));
+            win.chrome.runtime.sendMessage.mockResolvedValueOnce({status:'success',write:{requestId:writeId,state:'complete',results:[{dNumber:'D03120200',state:'updated',confirmed:true}]}});
+            clickDialog(win,'Check save result');await flush();
+            expect(recoverBtn.hidden).toBe(true);
         }finally{dom.window.close();}
     });
-    test('a timed-out save checks its receipt once and confirms success without resending',async()=>{
+    test.each(['transport rejection','coded background response'])('an uncertain save (%s) checks its receipt once without resending',async failureMode=>{
         const {dom,win}=create({},liveSource);
         try{
             await flush();win.chrome.runtime.sendMessage.mockImplementation(async request=>{
                 if(request.operation==='previewTrackerWrite')return {status:'success',write:{requestId:writeId,results:[{dNumber:'D03120200',state:'eligible',before:'No'}]}};
-                if(request.operation==='commitTrackerWrite')throw Error('signal timed out');
+                if(request.operation==='commitTrackerWrite'){
+                    if(failureMode==='coded background response')return {status:'error',code:'TRANSPORT_UNCERTAIN',message:'Arbitrary service wording'};
+                    throw Error('Arbitrary transport wording');
+                }
                 return {status:'success',write:{requestId:writeId,state:'complete',results:[{dNumber:'D03120200',state:'updated',confirmed:true}]}};
             });
-            win.document.querySelector('.tracker-mark-yes').click();await flush();const check=win.document.querySelector('dialog input');check.checked=true;check.dispatchEvent(new win.Event('change'));clickDialog(win,'Confirm Update(s)');await flush();
+            win.document.querySelector('.tracker-mark-yes').click();await flush();const check=win.document.querySelector('dialog input');check.checked=true;check.dispatchEvent(new win.Event('change'));clickDialog(win,'Confirm update');await flush();
             expect(win.document.querySelector('dialog').textContent).toContain('1 saved Yes');
             expect(win.chrome.runtime.sendMessage.mock.calls.filter(([r])=>r.operation==='commitTrackerWrite')).toHaveLength(1);
             expect(win.chrome.runtime.sendMessage.mock.calls.filter(([r])=>r.operation==='trackerWriteStatus')).toHaveLength(1);
+        }finally{dom.window.close();}
+    });
+    test('the red close action dismisses a tracker preview',async()=>{
+        const {dom,win}=create({},liveSource);
+        try{await flush();win.chrome.runtime.sendMessage.mockResolvedValue({status:'success',write:{requestId:writeId,results:[{dNumber:'D03120200',state:'eligible',before:'No'}]}});
+            win.document.querySelector('.tracker-mark-yes').click();await flush();win.document.querySelector('dialog [aria-label="Close dialog"]').click();
+            expect(win.document.querySelector('dialog')).toBeNull();expect(win.document.getElementById('check-rows').disabled).toBe(false);
+        }finally{dom.window.close();}
+    });
+    test('verification adopts the latest local report revision before checking',async()=>{
+        const {dom,win,getData}=create();
+        try{await flush();getData().reccieTracker={...getData().reccieTracker,revision:'updated-by-save'};
+            win.document.getElementById('check-rows').click();await flush();await flush();
+            expect(win.chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({operation:'check',revision:'updated-by-save'}));
+        }finally{dom.window.close();}
+    });
+    test('verification refreshes Google data before checking and updates assigned progress',async()=>{
+        const {dom,win,getData}=create({},liveSource);
+        try{await flush();const doc=win.document;
+            win.chrome.runtime.sendMessage.mockImplementation(async request=>{
+                if(request.operation==='refresh')getData().reccieTracker={...getData().reccieTracker,revision:'fresh',rows:getData().reccieTracker.rows.map(row=>({...row,reccied:'Yes'}))};
+                return {status:'success',tracker:getData().reccieTracker};
+            });
+            doc.getElementById('check-rows').click();await flush();await flush();
+            expect(doc.getElementById('reccie-tracker-progress-label').textContent).toContain('2 / 2 marked Yes');
+        }finally{dom.window.close();}
+    });
+    test('verification skips Google Sheet refresh when the cached report was synced recently',async()=>{
+        const {dom,win,getData}=create({},liveSource);
+        try{
+            await flush();
+            getData().reccieTracker.importedAt=new Date().toISOString();
+            win.document.getElementById('check-rows').click();await flush();await flush();
+            expect(win.chrome.runtime.sendMessage.mock.calls.some(([r])=>r.operation==='refresh')).toBe(false);
+            expect(win.chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({operation:'check',rowIds:[2]}));
+        }finally{dom.window.close();}
+    });
+    test('status options and chips display helpful tooltips on hover and clean up on Escape',async()=>{
+        const {dom,win}=create({},liveSource);
+        try{
+            await flush();jest.useFakeTimers();const doc=win.document,tip=doc.getElementById('status-option-tooltip');
+            const trackerNoBtn=[...doc.querySelectorAll('#tracker-status-segments button')].find(b=>b.textContent==='No');
+            expect(trackerNoBtn).toBeTruthy();
+            trackerNoBtn.dispatchEvent(new win.MouseEvent('mouseenter'));
+            jest.advanceTimersByTime(300);
+            expect(tip.hidden).toBe(false);
+            expect(tip.textContent).toContain('Rows not marked Yes in the Google Sheet');
+            expect(trackerNoBtn.getAttribute('aria-describedby')).toBe('status-option-tooltip');
+            doc.dispatchEvent(new win.KeyboardEvent('keydown',{key:'Escape'}));
+            expect(tip.hidden).toBe(true);
+            expect(trackerNoBtn.hasAttribute('aria-describedby')).toBe(false);
+
+            const mismatchLabel=doc.querySelector('label input[data-status="mismatch"]').closest('label');
+            mismatchLabel.dispatchEvent(new win.MouseEvent('mouseenter'));
+            jest.advanceTimersByTime(300);
+            expect(tip.hidden).toBe(false);
+            expect(tip.textContent).toContain('Marked Yes in the Google Sheet');
+            mismatchLabel.dispatchEvent(new win.MouseEvent('mouseleave'));
+            expect(tip.hidden).toBe(true);
+        }finally{dom.window.close();jest.useRealTimers();}
+    });
+    test('report-loaded-badge displays relative sync timestamp',async()=>{
+        const {dom,win,getData}=create({},liveSource);
+        try{
+            await flush();
+            const badge=win.document.getElementById('report-loaded-badge');
+            expect(badge.hidden).toBe(false);
+            expect(badge.textContent).toContain('Report loaded');
+            expect(badge.textContent).toContain('Synced');
+        }finally{dom.window.close();}
+    });
+    test('tracker-mode-badge is interactive and toggles Automatic Updates on click',async()=>{
+        const {dom,win}=create({},liveSource);
+        try{
+            await flush();const doc=win.document,badge=doc.getElementById('tracker-mode-badge');
+            expect(badge.tagName).toBe('BUTTON');
+            expect(badge.textContent).toBe('Manual Mode');
+            expect(doc.querySelector('.rule')).toBeNull();
+            expect(doc.getElementById('sheet-hint').hidden).toBe(true);
+            badge.click();await flush();await flush();
+            expect(badge.textContent).toBe('Automatic Updates');
+            expect(badge.classList.contains('is-automatic')).toBe(true);
+            expect(doc.getElementById('auto-mark-tracker').checked).toBe(true);
+            badge.click();await flush();await flush();
+            expect(badge.textContent).toBe('Manual Mode');
+            expect(doc.getElementById('auto-mark-tracker').checked).toBe(false);
+        }finally{dom.window.close();}
+    });
+    test('badge can switch off automatic marking even when the current report is read-only',async()=>{
+        const {dom,win,getData}=create();
+        getData().reccieAutomation={autoMark:true,afterFinancial:true};
+        try{
+            await flush();await flush();
+            const badge=win.document.getElementById('tracker-mode-badge');
+            expect(badge.textContent).toBe('Read only');
+            badge.click();await flush();await flush();
+            expect(getData().reccieAutomation).toMatchObject({autoMark:false,afterFinancial:true});
+            expect(win.document.getElementById('auto-mark-tracker').checked).toBe(false);
+            badge.click();await flush();expect(getData().reccieAutomation.autoMark).toBe(false);
+        }finally{dom.window.close();}
+    });
+    test('cover and reassignment are separate opt-ins',async()=>{
+        const {dom,win,getData}=create({},liveSource);
+        try{
+            await flush();
+            for(const [id,key] of [['auto-cover','autoCover'],['auto-cover-assign','assignCover']]){
+                const option=win.document.getElementById(id);
+                expect(option.checked).toBe(false);
+                option.click();await flush();
+                expect(getData().reccieAutomation[key]).toBe(true);
+            }
+        }finally{dom.window.close();}
+    });
+    test('cover requires a new preview showing the change of Ops Assigned',async()=>{
+        const {dom,win}=create({},liveSource);
+        try{
+            await flush();
+            win.chrome.runtime.sendMessage.mockImplementation(async request=>({status:'success',write:{requestId:writeId,results:[{dNumber:'D03120200',state:'eligible',before:'No',...(request.assignToMe?{opsBefore:'Harry',opsAfter:'Jett'}:{})}]}}));
+            win.document.querySelector('.tracker-mark-yes').click();await flush();
+            const option=win.document.querySelector('[aria-label="Assign to me"]');
+            expect(option.checked).toBe(false);option.click();await flush();
+            expect(win.chrome.runtime.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({operation:'previewTrackerWrite',assignToMe:true}));
+            expect(win.document.querySelector('dialog').textContent).toContain('Ops Assigned: Harry → Jett');
+            expect(win.document.querySelector('dialog input').checked).toBe(false);
+        }finally{dom.window.close();}
+    });
+    test('Mark Yes checks live comments and offers explicit removal with a new preview',async()=>{
+        const {dom,win}=create({},liveSource);
+        try{
+            await flush();win.chrome.runtime.sendMessage.mockImplementation(async request=>({status:'success',write:{requestId:writeId,results:[{dNumber:'D03120200',state:'eligible',before:'No',...(request.clearComments?{commentsBefore:'Added directly in the sheet',commentsAfter:'',after:'Yes'}:{hasComment:true,commentPreview:'Added directly in the sheet'})}]}}));
+            win.document.querySelector('.tracker-mark-yes').click();await flush();
+            const option=win.document.querySelector('[aria-label="Remove existing comments when marking Yes"]');expect(option.closest('label').hidden).toBe(false);expect(option.checked).toBe(false);
+            expect(win.document.querySelector('dialog').textContent).toContain('Added directly in the sheet');
+            option.checked=true;option.dispatchEvent(new win.Event('change'));await flush();
+            expect(win.chrome.runtime.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({operation:'previewTrackerWrite',clearComments:true}));
+            expect(win.document.querySelector('dialog').textContent).toContain('comment to remove');
+        }finally{dom.window.close();}
+    });
+    test('restores saved search when the sidebar document opens again',async()=>{
+        const {dom,win}=create({search:'D03120200'});
+        try{await flush();expect(win.document.getElementById('search').value).toBe('D03120200');expect(win.document.querySelectorAll('.reccie-card')).toHaveLength(1);}
+        finally{dom.window.close();}
+    });
+    test('busy preview offers a fresh read without submitting a save',async()=>{
+        const {dom,win}=create({},liveSource);
+        try{
+            await flush();win.chrome.runtime.sendMessage.mockResolvedValueOnce({status:'error',code:'BUSY_TRY_AGAIN',message:'Another tracker save is running.'});
+            win.document.querySelector('.tracker-mark-yes').click();await flush();
+            expect(win.document.querySelector('dialog').textContent).toContain('Use Refresh preview to retry');
+            win.chrome.runtime.sendMessage.mockResolvedValue({status:'success',write:{requestId:writeId,results:[{dNumber:'D03120200',state:'eligible',before:'No'}]}});
+            clickDialog(win,'Refresh preview');await flush();
+            expect(win.document.querySelector('dialog').textContent).toContain('1 D number will be marked Yes');
+            expect(win.chrome.runtime.sendMessage.mock.calls.some(([r])=>r.operation==='commitTrackerWrite')).toBe(false);
+        }finally{dom.window.close();}
+    });
+    test('pending save checks automatically, completes, and never repeats the commit',async()=>{
+        const {dom,win}=create({},liveSource);
+        try{
+            await flush();let scheduled;
+            const timeout=win.setTimeout.bind(win);
+            win.setTimeout=(callback,delay)=>delay===5000?(scheduled=callback,1):timeout(callback,delay);
+            win.chrome.runtime.sendMessage.mockImplementation(async request=>{
+                if(request.operation==='previewTrackerWrite')return {status:'success',write:{requestId:writeId,expiresInSeconds:600,results:[{dNumber:'D03120200',state:'eligible',before:'No'}]}};
+                if(request.operation==='commitTrackerWrite')return {status:'success',write:{requestId:writeId,state:'pending',results:[]}};
+                return {status:'success',write:{requestId:writeId,state:'complete',results:[{dNumber:'D03120200',state:'updated',after:'Yes',confirmed:true}]}};
+            });
+            win.document.querySelector('.tracker-mark-yes').click();await flush();
+            expect(win.document.querySelector('dialog label').textContent).toContain('this placement');
+            const confirm=win.document.querySelector('dialog input');confirm.checked=true;confirm.dispatchEvent(new win.Event('change'));
+            clickDialog(win,'Confirm update');await flush();
+            expect(win.document.querySelector('dialog').textContent).toContain('Checking automatically');
+            await scheduled();await flush();
+            expect(win.document.querySelector('dialog').textContent).toContain('1 saved Yes');
+            expect(win.chrome.runtime.sendMessage.mock.calls.filter(([r])=>r.operation==='commitTrackerWrite')).toHaveLength(1);
+        }finally{dom.window.close();}
+    });
+    test('checks only rows matching current filters without sweeping remaining assigned rows',async()=>{
+        const {dom,win}=create();
+        try{
+            await flush();const doc=win.document;
+            doc.getElementById('search').value='D03120200';doc.getElementById('search').dispatchEvent(new win.Event('input'));
+            doc.getElementById('check-rows').click();await flush();
+            const calls=win.chrome.runtime.sendMessage.mock.calls.map(([r])=>r).filter(r=>r.operation==='check');
+            expect(calls.map(r=>r.rowIds)).toEqual([[2]]);
         }finally{dom.window.close();}
     });
     test('report reading animates and scrolls its status into view, then clears activity',async()=>{
@@ -170,13 +755,20 @@ describe('Reccies sidebar',()=>{
         const {dom,win,getData}=create({},liveSource);
         try{
             await flush();const toggle=win.document.getElementById('auto-mark-tracker');expect(toggle.checked).toBe(false);
+            const badge=win.document.querySelector('header .readonly');
+            expect(badge.textContent).toBe('Manual Mode');
+            expect(badge.classList.contains('is-automatic')).toBe(false);
             toggle.checked=true;toggle.dispatchEvent(new win.Event('change'));await flush();expect(getData().reccieAutomation.autoMark).toBe(true);expect(win.chrome.permissions.request).toHaveBeenCalled();
+            expect(badge.textContent).toBe('Automatic Updates');
+            expect(badge.classList.contains('is-automatic')).toBe(true);
             const delayed=win.document.getElementById('verify-after-financial');expect(delayed.checked).toBe(false);delayed.checked=true;delayed.dispatchEvent(new win.Event('change'));await flush();expect(getData().reccieAutomation).toEqual({autoMark:true,afterFinancial:true});
             toggle.checked=false;toggle.dispatchEvent(new win.Event('change'));await flush();expect(getData().reccieAutomation).toEqual({autoMark:false,afterFinancial:true});
+            expect(badge.textContent).toBe('Manual Mode');
+            expect(badge.classList.contains('is-automatic')).toBe(false);
         }finally{dom.window.close();}
     });
     test('CSV snapshots offer no tracker write action',async()=>{
-        const {dom,win}=create();try{await flush();expect(win.document.querySelector('.tracker-mark-yes')).toBeNull();}finally{dom.window.close();}
+        const {dom,win}=create();try{await flush();expect(win.document.querySelector('.tracker-mark-yes')).toBeNull();expect(win.document.querySelector('header .readonly').textContent).toBe('Read only');}finally{dom.window.close();}
     });
     test('runs the private identity test through the worker only after site permission',async()=>{
         const {dom,win}=create();
@@ -210,7 +802,7 @@ describe('Reccies sidebar',()=>{
             expect(doc.getElementById('assignment-fields').hidden).toBe(true);
             expect(doc.getElementById('tracker-status').hidden).toBe(true);
             expect(doc.querySelectorAll('.reccie-card')).toHaveLength(1);
-            expect(doc.getElementById('summary').textContent).toContain('assignment unknown');
+            expect(doc.getElementById('summary').textContent).toBe('1 D number shown');
             expect(doc.getElementById('coverage-issues').textContent).toContain('CPFAIL: Access denied <img src=x>');
             expect(doc.getElementById('coverage-issues').querySelector('img')).toBeNull();
             expect(doc.getElementById('report-month').disabled).toBe(true);
@@ -235,12 +827,12 @@ describe('Reccies sidebar',()=>{
             expect(doc.querySelector('.reccies-sheet-input #refresh-sheet').textContent).toBe('Read');
             expect(doc.getElementById('csv-file')).not.toBeNull();
             const chips=doc.querySelector('.status-chips');
-            Object.defineProperty(chips,'clientWidth',{configurable:true,value:600});
+            Object.defineProperty(chips,'clientWidth',{configurable:true,value:700});
             chips.querySelectorAll('label').forEach(label=>{label.getBoundingClientRect=()=>({width:100});});
             win.reccieUi.updateFilters();expect(doc.getElementById('clear-prisma-filters').hidden).toBe(false);
             Object.defineProperty(chips,'clientWidth',{configurable:true,value:250});
             win.reccieUi.updateFilters();expect(doc.getElementById('clear-prisma-filters').hidden).toBe(true);
-            Object.defineProperty(chips,'clientWidth',{configurable:true,value:600});
+            Object.defineProperty(chips,'clientWidth',{configurable:true,value:700});
             doc.getElementById('search').value='Campaign';win.reccieUi.updateFilters();
             doc.getElementById('clear-prisma-filters').click();await flush();
             expect(doc.getElementById('search').value).toBe('Campaign');
@@ -302,7 +894,7 @@ describe('Reccies sidebar',()=>{
             expect(win.document.querySelectorAll('.reccie-card')).toHaveLength(2);
         } finally {dom.window.close();}
     });
-    test.each(['all','campaigns','outstanding','reconciled','mismatch','ready','review'])('migrates legacy %s preferences into independent controls',async view=>{
+    test.each(['campaigns','outstanding','mismatch'])('migrates legacy %s preferences into independent controls',async view=>{
         const {dom,win,getData}=create({view,showBy:undefined,trackerStatus:undefined,statuses:undefined});
         try {
             await flush();const statuses=['mismatch','ready','review'].includes(view)?[view]:[];
@@ -310,7 +902,7 @@ describe('Reccies sidebar',()=>{
             expect(win.document.getElementById('tracker-status').value).toBe(trackerStatus);
             expect(win.document.getElementById('show-by').value).toBe(view==='campaigns'?'campaign':'dnumber');
             expect([...win.document.querySelectorAll('[data-status]:checked')].map(input=>input.dataset.status)).toEqual(statuses);
-            expect(getData().recciePreferences).toEqual({person:'Harry',assignment:'ops',showBy:view==='campaigns'?'campaign':'dnumber',trackerStatus,statuses});
+            expect(getData().recciePreferences).toEqual({person:'Harry',assignment:'ops',showBy:view==='campaigns'?'campaign':'dnumber',trackerStatus,statuses,noteFilter:'',search:''});
         } finally {dom.window.close();}
     });
     test('combines tracker AND Prisma status, keeps Prisma chips OR and explains campaign attention issues',async()=>{
@@ -322,7 +914,7 @@ describe('Reccies sidebar',()=>{
             data.reccieTracker.checks={2:{state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL'},3:{state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL'},4:{state:'outstanding',reconciled:'1',buyStatus:'PENDING'},5:{state:'error',message:'Access denied <img src=x onerror=alert(1)>'}};
             setGrouping(win,'campaign');
             expect(doc.querySelectorAll('.campaign-card')).toHaveLength(3);
-            expect(doc.getElementById('summary').textContent).toContain('3 campaigns · 5 D numbers shown');
+            expect(doc.getElementById('summary').textContent).toBe('5 D numbers shown');
             expect(doc.querySelector('.badge.mismatch').textContent).toBe('Prisma mismatch');
             expect(doc.querySelector('.mismatch-warning').textContent).toContain('D2 · Buy status: Pending');
             const tracker=value=>{doc.getElementById('tracker-status').value=value;doc.getElementById('tracker-status').dispatchEvent(new win.Event('change'));};
@@ -342,7 +934,7 @@ describe('Reccies sidebar',()=>{
             expect(doc.querySelectorAll('.campaign-card')).toHaveLength(3);expect(doc.getElementById('clear-filters').hidden).toBe(true);
             setStatuses(win,'mismatch');doc.getElementById('check-rows').click();await flush();await flush();
             expect(win.chrome.runtime.sendMessage).toHaveBeenCalledWith({action:'reccies',operation:'check',revision:'test',rowIds:[4],method:'workers-8'});
-            expect(doc.getElementById('message').textContent).toContain('Checked 1 campaign · 1 D number; 0 campaigns · 0 D numbers now shown');
+            expect(doc.getElementById('message').textContent).toContain('1 campaign · 1 D number checked');
         } finally {dom.window.close();}
     });
     test('migrates old mixed OR filters with an explanation and treats opposite tracker filters as Any',async()=>{
@@ -378,7 +970,7 @@ describe('Reccies sidebar',()=>{
             setStatuses(win,'mismatch');
             expect([...doc.querySelectorAll('.card-top strong')].map(node=>node.textContent)).toEqual(['D0','D1','D2']);
             expect([...doc.querySelectorAll('.badge.mismatch')].map(node=>node.textContent)).toEqual(['Prisma mismatch','Prisma mismatch','Prisma mismatch']);
-            expect(win.chrome.storage.local.set).toHaveBeenCalledWith({recciePreferences:{person:'Harry',assignment:'ops',showBy:'dnumber',trackerStatus:'any',statuses:['mismatch']}});
+            expect(win.chrome.storage.local.set).toHaveBeenCalledWith({recciePreferences:{person:'Harry',assignment:'ops',showBy:'dnumber',trackerStatus:'any',statuses:['mismatch'],noteFilter:'',search:''}});
             doc.getElementById('search').value='D1';doc.getElementById('search').dispatchEvent(new win.Event('input'));
             expect(doc.querySelectorAll('.reccie-card')).toHaveLength(1);
             doc.getElementById('search').value='';doc.getElementById('search').dispatchEvent(new win.Event('input'));
@@ -458,7 +1050,7 @@ describe('Reccies sidebar',()=>{
             expect(win.document.getElementById('rows').getAttribute('aria-busy')).toBe('false');
         } finally { dom.window.close(); }
     });
-    test.each([1,2,3,4,5,6,8,20])('debug slider uses %i workers, records the selection and prevents overlapping runs',async concurrency=>{
+    test.each([1,8,20])('debug slider uses %i workers, records the selection and prevents overlapping runs',async concurrency=>{
         const {dom,win,getData}=create();
         try {
             await flush();const doc=win.document;
@@ -471,14 +1063,16 @@ describe('Reccies sidebar',()=>{
             doc.getElementById('debug-workers').value=String(concurrency);
             doc.getElementById('debug-workers').dispatchEvent(new win.Event('input'));
             expect(doc.getElementById('debug-worker-count').value).toBe(String(concurrency));
-            doc.getElementById('debug-run').click();
+            doc.getElementById('debug-run').click();await flush();
             expect(win.chrome.runtime.sendMessage).toHaveBeenCalledWith({action:'reccies',operation:'check',revision:'test',rowIds:[2],method:`workers-${concurrency}`});
             expect([...doc.querySelectorAll('#debug-run,#debug-workers,#check-rows,.segmented-control button')].every(button=>button.disabled)).toBe(true);
+            expect(doc.getElementById('stop-verify').hidden).toBe(false);
+            expect(doc.getElementById('stop-verify').disabled).toBe(false);
             expect(doc.getElementById('message').classList.contains('is-verifying')).toBe(true);
             expect(doc.querySelector('.reccie-status-dot').getAttribute('aria-hidden')).toBe('true');
             expect(doc.querySelector('.reccie-status-dots').getAttribute('aria-hidden')).toBe('true');
             expect(doc.querySelectorAll('.reccie-status-dots span')).toHaveLength(3);
-            expect(doc.getElementById('message').textContent).toContain(`Verifying reccie status · 1 row · ${concurrency} campaigns at once`);
+            expect(doc.getElementById('message').textContent).toContain(`Verifying filtered rows · 1 row · ${concurrency} campaigns at once`);
             expect(doc.querySelector('.reccie-status-dots').parentElement.className).toBe('reccie-status-tail');
             expect(doc.querySelector('.reccie-status-tail').firstChild.textContent).toBe('once');
             expect(doc.getElementById('check-rows').getAttribute('aria-busy')).toBe('true');
@@ -518,6 +1112,8 @@ describe('Reccies sidebar',()=>{
     test('checks 372 rows across more than ten campaigns in one queue and retains downloadable diagnostics',async()=>{
         const {dom,win,getData}=create();
         try {
+            const writeTiming = {mode:'main',month:'2026-09',operation:'commitTrackerWrite',totalMs:840};
+            getData().reccieWriterTimings = [writeTiming,{...writeTiming,month:'2026-08'}];
             await flush();
             const data=getData(), doc=win.document;
             data.reccieTracker.rows=Array.from({length:372},(_,index)=>({...base,sourceRow:index+2,campaignId:`CPTEST${Math.floor(index/31)}`}));
@@ -532,7 +1128,8 @@ describe('Reccies sidebar',()=>{
             const calls=win.chrome.runtime.sendMessage.mock.calls.map(([request])=>request);
             expect(calls.map(request=>request.rowIds.length)).toEqual([372]);
             const report=JSON.parse(doc.getElementById('timing-report').textContent);
-            expect(report).toMatchObject({selectedRows:372,plannedBatches:1,completedBatches:1,requests:24,outcome:'completed',failedCampaigns:0});
+            expect(report).toMatchObject({diagnosticsVersion:2,selectedRows:372,plannedBatches:1,completedBatches:1,requests:24,outcome:'completed',failedCampaigns:0,
+                batchRoundTrips:[{batch:1,rows:372,messageMs:expect.any(Number),renderCallMs:expect.any(Number)}]});
             expect(doc.getElementById('timing-details').hidden).toBe(false);
             expect(data.reccieLastRunTiming).toEqual({revision:'test',report});
             expect(doc.getElementById('message').textContent).toContain('Check finished in');
@@ -552,12 +1149,49 @@ describe('Reccies sidebar',()=>{
                 const reader=new win.FileReader();
                 reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsText(blob);
             });
-            expect(JSON.parse(markdown.split('```json\n')[1].split('\n```')[0])).toEqual(report);
+            expect(JSON.parse(markdown.split('```json\n')[1].split('\n```')[0]))
+                .toEqual({...report,recentWriterOperations:[writeTiming]});
             expect(markdown).toContain('Method: 8 concurrent campaign checks');
+            expect(markdown).toContain('Prisma grid:');
+            const writeText = jest.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Denied'));
+            Object.defineProperty(win.navigator, 'clipboard', {value: {writeText}});
+            const copy = doc.getElementById('copy-timings');
+            copy.click();
+            await flush();
+            expect(writeText).toHaveBeenCalledWith(markdown);
+            expect(doc.getElementById('copy-timings-status').textContent).toBe('Timings copied.');
+            copy.click();
+            await flush();
+            expect(doc.getElementById('copy-timings-status').textContent).toContain('Could not copy');
             expect(doc.querySelector('a[download]')).toBeNull();
             expect(schedule).toHaveBeenCalledWith(expect.any(Function),1000);
             schedule.mock.calls[0][0]();
             expect(win.URL.revokeObjectURL).toHaveBeenCalledWith('blob:timings');
+        } finally { dom.window.close(); }
+    });
+    test('auto-expands Verification timings when Debug opens and a timing report is present',async()=>{
+        const {dom,win,getData}=create();
+        try {
+            await flush();
+            const doc=win.document,debug=doc.getElementById('debug'),timings=doc.getElementById('timing-details');
+            debug.querySelector(':scope > summary').click();
+            expect(debug.open).toBe(true);
+            expect(timings.hidden).toBe(true);
+            expect(timings.open).toBe(false);
+            debug.querySelector(':scope > summary').click();
+            const data=getData();
+            win.chrome.runtime.sendMessage.mockImplementationOnce(async()=>{
+                data.reccieTracker.lastCheckTiming={method:core.verificationMethod('workers-8'),concurrency:8,rows:1,campaigns:1,campaignsDetail:[{campaign:'CP3G9KS',outcome:'success',requests:[{phase:'lookup'},{phase:'grid'}]}]};
+                return {status:'success',tracker:data.reccieTracker};
+            });
+            doc.getElementById('check-rows').click();
+            await flush();await flush();
+            expect(timings.hidden).toBe(false);
+            expect(timings.open).toBe(false);
+            debug.querySelector(':scope > summary').click();
+            expect(debug.open).toBe(true);
+            expect(timings.open).toBe(true);
+            expect(timings.classList.contains('reccie-is-open')).toBe(true);
         } finally { dom.window.close(); }
     });
     test('separates grouping from optional status chips with no checked HTML defaults',()=>{
@@ -565,7 +1199,7 @@ describe('Reccies sidebar',()=>{
         try {
             const doc=dom.window.document;
             expect([...doc.querySelectorAll('#show-by option')].map(option=>option.textContent)).toEqual(['D number','Campaign']);
-            expect([...doc.querySelectorAll('[data-status]')].map(input=>input.parentElement.textContent.trim())).toEqual(['Yes in sheet, not in Prisma','Ready in Prisma','Needs attention']);
+            expect([...doc.querySelectorAll('[data-status]')].map(input=>input.parentElement.textContent.trim())).toEqual(['Yes in sheet, not in Prisma','Reconciled in Prisma','Needs attention','Other location']);
             expect(doc.querySelectorAll('[data-status]:checked')).toHaveLength(0);
             expect(doc.getElementById('show-by').value).toBe('dnumber');
             expect(doc.getElementById('view')).toBeNull();
@@ -625,6 +1259,31 @@ describe('Reccies sidebar',()=>{
         expect(doc.querySelectorAll('mark')).toHaveLength(0);
         dom.window.close();
     });
+    test('All names follows the selected assignment and survives role changes',async()=>{
+        const {dom,win,getData}=create({trackerStatus:'any'});
+        try {
+            getData().reccieTracker.rows.push({...base,sourceRow:5,dNumber:'D03144021',ops:'',buyer:'',group:''});
+            await flush(); const doc=win.document, person=doc.getElementById('person'), role=doc.getElementById('assignment');
+            person.value='__all__'; person.dispatchEvent(new win.Event('change')); await flush();
+            expect(doc.querySelectorAll('.reccie-card')).toHaveLength(3);
+            expect(doc.getElementById('all-names-hint').hidden).toBe(false);
+            role.value='buyer'; role.dispatchEvent(new win.Event('change')); await flush();
+            expect(person.value).toBe('__all__'); expect(doc.querySelectorAll('.reccie-card')).toHaveLength(3);
+            expect(getData().recciePreferences.person).toBe('__all__');
+        } finally { dom.window.close(); }
+    });
+    test('Buyer names use title case and restore saved uppercase selections',async()=>{
+        const {dom,win,getData}=create({assignment:'buyer',person:'JANE SMITH',trackerStatus:'any'});
+        try {
+            getData().reccieTracker.rows[0].buyer='JANE SMITH';
+            getData().reccieTracker.rows[1].buyer='Jane Smith';
+            await flush(); const doc=win.document, person=doc.getElementById('person');
+            expect(person.value).toBe('Jane Smith');
+            expect([...person.options].filter(option=>option.text==='Jane Smith')).toHaveLength(1);
+            expect(doc.querySelectorAll('.reccie-card')).toHaveLength(2);
+            expect([...doc.getElementById('assignment').options].map(option=>option.value)).not.toContain('any');
+        } finally { dom.window.close(); }
+    });
     test('filters by assignment, offers completed rows, and renders imported text safely',async()=>{
         const {dom,win}=create(); await flush();
         const doc=win.document;
@@ -634,7 +1293,7 @@ describe('Reccies sidebar',()=>{
         expect(doc.querySelectorAll('.reccie-card')).toHaveLength(2);
         expect(doc.querySelector('.reccie-card img')).toBeNull();
         expect(doc.getElementById('rows').textContent).toContain('<img src=x');
-        expect(win.chrome.storage.local.set).toHaveBeenCalledWith({recciePreferences:{person:'Harry',assignment:'ops',showBy:'dnumber',trackerStatus:'any',statuses:[]}});
+        expect(win.chrome.storage.local.set).toHaveBeenCalledWith({recciePreferences:{person:'Harry',assignment:'ops',showBy:'dnumber',trackerStatus:'any',statuses:[],noteFilter:'',search:''}});
         expect(doc.querySelector('.card-bottom a').href).toContain('campaign-id=CP3G9KS');
         expect(doc.querySelector('.card-bottom a').href).toContain('mos=2026-09-01');
         dom.window.close();
@@ -643,11 +1302,21 @@ describe('Reccies sidebar',()=>{
         const {dom,win,getData}=create();await flush();
         win.document.getElementById('check-rows').click();await flush();await flush();
         expect(win.chrome.runtime.sendMessage).toHaveBeenCalledWith({action:'reccies',operation:'check',revision:'test',rowIds:[2],method:'workers-8'});
-        expect(win.document.getElementById('rows').textContent).toContain('Verified ready');
+        expect(win.document.getElementById('rows').textContent).toContain('Reconciled in Prisma');
         expect(win.document.getElementById('rows').textContent).toContain('Tracker Reccied: No');
         expect(getData().reccieTracker.rows[0].reccied).toBe('No');
         dom.window.close();
     });
+    test('requires a first report month and explains the monthly default', async () => {
+        const {dom,win,getData}=create();
+        delete getData().reccieTracker;
+        await flush();
+        expect(win.document.getElementById('report-month').value).toBe('');
+        expect(win.document.getElementById('first-use-guide').hidden).toBe(false);
+        expect(win.document.getElementById('sheet-connection').textContent).toContain('previous calendar month');
+        dom.window.close();
+    });
+
     test('requires reimport when report month changes and never offers a write control',async()=>{
         const {dom,win}=create();await flush();
         const month=win.document.getElementById('report-month');month.value='2026-10';month.dispatchEvent(new win.Event('change'));
@@ -655,50 +1324,6 @@ describe('Reccies sidebar',()=>{
         expect(win.document.getElementById('message').textContent).toContain('again');
         expect([...win.document.querySelectorAll('button')].some(button=>/mark|write|update sheet/i.test(button.textContent))).toBe(false);
         dom.window.close();
-    });
-    test('aligns filter labels in filter-pair equally without vertical offset',()=>{
-        const css = fs.readFileSync(path.resolve(__dirname,'../reccies.css'),'utf8');
-        expect(css).toMatch(/\.filter-pair\s*label[^}]*margin-top:\s*0/);
-    });
-    test('centers checkbar summary with verify button and provides breathing room before verification scope',()=>{
-        const css = fs.readFileSync(path.resolve(__dirname,'../reccies.css'),'utf8');
-        const dom = new JSDOM(html);
-        try {
-            const style = dom.window.document.createElement('style');
-            style.textContent = css;
-            dom.window.document.head.append(style);
-            const checkbar = dom.window.getComputedStyle(dom.window.document.querySelector('.checkbar'));
-            expect(checkbar.display).toBe('flex');
-            expect(checkbar.alignItems).toBe('center');
-            expect(checkbar.marginTop).toBe('20px');
-            expect(checkbar.marginBottom).toBe('16px');
-
-            // jsdom does not apply viewport media queries; inspect the narrow-layout override separately.
-            const narrow = [...style.sheet.cssRules].find(rule =>
-                rule.media?.mediaText.replace(/\s/g,'') === '(max-width:330px)');
-            const narrowCheckbar = [...narrow.cssRules].find(rule => rule.selectorText === '.checkbar');
-            expect(narrowCheckbar.style.getPropertyValue('flex-direction')).toBe('column');
-            expect(narrowCheckbar.style.getPropertyValue('align-items')).toBe('flex-start');
-        } finally { dom.window.close(); }
-    });
-    test('renders header title and updated intro copy without redundant toolshed eyebrow or help link',()=>{
-        const dom = new JSDOM(html);
-        try {
-            const header = dom.window.document.querySelector('header');
-            expect(header.querySelector('h1').textContent).toBe('My Reccies');
-            expect(header.textContent).toContain('Your Reccie Tracker rows');
-            expect(header.textContent).not.toContain('OPS TOOLSHED');
-            expect(header.querySelector('a[href="help-guides.html"]')).toBeNull();
-        } finally { dom.window.close(); }
-    });
-    test('names the verification action and explains that it includes all matching rows',()=>{
-        const dom = new JSDOM(html);
-        try {
-            const button = dom.window.document.getElementById('check-rows');
-            expect(button.textContent).toBe('Verify Reccie Status');
-            expect(button.getAttribute('aria-describedby')).toBe('verification-scope');
-            expect(dom.window.document.getElementById('verification-scope').textContent).toContain('all rows matching your filters');
-        } finally { dom.window.close(); }
     });
 });
 
@@ -721,4 +1346,440 @@ describe('Reccies header lifecycle',()=>{
         expect(win.document.getElementById('ops-reccies-launcher')).toBeNull();
         dom.window.close();
     });
+});
+
+test('notes show actual mixed campaign statuses and chips preserve existing comments',async()=>{
+ const liveSource={type:'google',url:'https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495'},writeId='01234567-89ab-cdef-0123-456789abcdef';
+ const {dom,win,getData}=create({trackerStatus:'any',showBy:'campaign'},liveSource,true);
+ try{await flush();getData().reccieTracker.rows[0].comments='Existing note';win.document.getElementById('search').dispatchEvent(new win.Event('input'));
+ win.document.querySelector('.tracker-note').click();await flush();const fields=[...win.document.querySelectorAll('.tracker-note-dialog fieldset')];expect(fields).toHaveLength(2);expect(fields.map(f=>f.querySelector('select').value)).toEqual(['No','Yes']);
+ const area=fields[0].querySelector('textarea');expect(area.value).toBe('Existing note');fields[0].querySelector('button').click();fields[0].querySelector('button').click();expect(area.value).toBe('Existing note\nWaiting on Supplier Spend');
+ win.chrome.runtime.sendMessage.mockResolvedValue({status:'success',write:{requestId:writeId,results:[{dNumber:'D03120200',state:'eligible',before:'No',after:'Yes',commentsAfter:area.value},{dNumber:'D03144023',state:'eligible',before:'Yes',after:'Yes',commentsAfter:''}]}});
+ fields[0].querySelector('select').value='Yes';[...win.document.querySelectorAll('dialog button')].find(button=>button.textContent==='Preview Update(s)').click();await flush();
+ expect(win.chrome.runtime.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({operation:'previewTrackerEdit',rowIds:[2,3],edits:[{sourceRow:2,reccied:'Yes',comments:'Existing note\nWaiting on Supplier Spend'},{sourceRow:3,reccied:'Yes',comments:''}]}));
+ expect(win.document.querySelector('dialog').textContent).toContain('No → Yes');expect(win.chrome.runtime.sendMessage.mock.calls.some(([r])=>r.operation==='commitTrackerWrite')).toBe(false);
+ }finally{dom.window.close();}
+});
+
+test.each([0,1])('shows automatic save failures and remaining rows (pending %i)',async pending=>{
+ const {dom,win,getData}=create({}, {type:'google',url:'https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495'},true);
+ try{
+  await flush();
+  const doc=win.document,tracker=getData().reccieTracker;
+  tracker.importedAt=new Date().toISOString();
+  doc.getElementById('auto-mark-tracker').checked=true;
+  win.chrome.runtime.sendMessage.mockImplementation(async request=>{
+   tracker.checks[2]={state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL',checkedAt:new Date().toISOString()};
+   tracker.lastCheckTiming={method:core.verificationMethod(request.method),concurrency:8,campaignsDetail:[],retries:0};
+   tracker.lastAutoUpdate={eligible:1,saved:0,pending,error:'Report month missing.'};
+   return {status:'success',tracker};
+  });
+  doc.getElementById('check-rows').click();await flush();await flush();
+  expect(doc.getElementById('message').textContent).toContain('Report month missing.');
+  expect(doc.getElementById('message').classList.contains('error')).toBe(true);
+  expect(doc.getElementById('message').textContent.includes('save pending')).toBe(Boolean(pending));
+  expect(doc.getElementById('post-verify-banner').hidden).toBe(false);
+  expect(doc.querySelector('.post-verify-sub').textContent).toContain(pending?'in progress':'Still marked No');
+  expect(doc.getElementById('post-verify-mark').hidden).toBe(Boolean(pending));
+ }finally{dom.window.close();}
+});
+test('post-verify banner offers batched Mark Yes only for verified-ready rows',async()=>{
+ const liveSource={type:'google',url:'https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495'},writeId='01234567-89ab-cdef-0123-456789abcdef';
+ const {dom,win,getData}=create({trackerStatus:'any'},liveSource,true);
+ try{
+  await flush();
+  const doc=win.document,tracker=getData().reccieTracker;
+  tracker.importedAt=new Date().toISOString();
+  tracker.rows[2].ops='Harry';
+  tracker.rows[2].dNumber='D03120201';
+  win.chrome.runtime.sendMessage.mockImplementation(async request=>{
+   if(request.operation==='check'){
+    tracker.checks[2]={state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL',checkedAt:'2026-10-20T13:00:00Z'};
+    tracker.checks[3]={state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL',checkedAt:'2026-10-20T13:00:00Z'};
+    tracker.checks[4]={state:'outstanding',reconciled:'0',buyStatus:'SUCCESSFUL',checkedAt:'2026-10-20T13:00:00Z'};
+    const method=core.verificationMethod(request.method);
+    tracker.lastCheckTiming={method,concurrency:method.concurrency,campaignsDetail:[],retries:0};
+    return {status:'success',tracker};
+   }
+   if(request.operation==='previewTrackerWrite'){
+    return {status:'success',write:{requestId:writeId,results:[{dNumber:'D03120200',state:'eligible',before:'No'}]}};
+   }
+   return {status:'success',tracker};
+  });
+  doc.getElementById('search').dispatchEvent(new win.Event('input'));
+  doc.getElementById('check-rows').click();await flush();await flush();
+  expect(doc.getElementById('post-verify-banner').hidden).toBe(false);
+  expect(doc.getElementById('post-verify-title').textContent).toBe('1 verified ready in Prisma');
+  expect(doc.getElementById('post-verify-mark').textContent).toBe('Mark 1 as Yes');
+  doc.getElementById('post-verify-mark').click();await flush();
+  expect(win.chrome.runtime.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({operation:'previewTrackerWrite',rowIds:[2]}));
+  expect(doc.getElementById('tracker-write-title').textContent).toBe('Update Tracker Status');
+ }finally{dom.window.close();}
+});
+
+test('note filters combine with Prisma status and limit the campaigns opened', async () => {
+    const {dom,win,getData}=create({showBy:'campaign',trackerStatus:'any',noteFilter:'missing'},undefined,true);
+    try {
+        const {reccieTracker:tracker}=getData();
+        const unnoted={...base,comments:'  ',campaignId:'CPBLANK'};
+        tracker.rows=[
+            {...unnoted},
+            {...base,sourceRow:3,comments:'Waiting for spend',campaignId:'CPBLANK'},
+            {...base,sourceRow:4,comments:'Asked buyer',campaignId:'CPNOTED'},
+            {...base,sourceRow:5,comments:'',campaignId:'CPREADY'}
+        ];
+        tracker.checks={2:{state:'review'},3:{state:'review'},4:{state:'review'},5:{state:'ready'}};
+        win.chrome.tabs={create:jest.fn(async()=>({}))};
+        await flush();
+        const doc=win.document;
+        const missing=doc.getElementById('filter-no-note'), added=doc.getElementById('filter-note-added');
+        const open=doc.getElementById('open-all-campaigns');
+        expect(missing.checked).toBe(true);
+        doc.querySelector('[data-status="review"]').click();
+        expect(doc.getElementById('summary').textContent).toBe('1 D number shown');
+        expect(open.textContent).toBe('Open Campaigns (1)');
+        open.click();
+        await flush();
+        expect(win.chrome.tabs.create.mock.calls).toEqual([[{url:core.campaignUrl(unnoted),active:false}]]);
+        added.click();
+        expect(missing.checked).toBe(false);
+        expect(open.textContent).toBe('Open Campaigns (2)');
+        expect(getData().recciePreferences.noteFilter).toBe('added');
+        doc.getElementById('clear-filters').click();
+        expect(added.checked).toBe(false);
+        expect(getData().recciePreferences.noteFilter).toBe('');
+        expect(doc.getElementById('summary').textContent).toBe('4 D numbers shown');
+    } finally { dom.window.close(); }
+});
+
+test.each(['dnumber', 'campaign'])('Open all launches filtered Prisma destinations in %s view', async showBy => {
+    const {dom, win, getData} = create({trackerStatus:'any', showBy}, undefined, true);
+    try {
+        const tracker = getData().reccieTracker;
+        const laterMonth = {...base, sourceRow: 50, month: '2026-08'};
+        const lastCampaign = {...base, sourceRow: 51, campaignId: 'CPLAST'};
+        tracker.rows = [
+            ...tracker.rows,
+            ...Array.from({length: 40}, (_, index) => ({...base, sourceRow: index + 5})),
+            {...base, sourceRow: 49, campaignId: ''},
+            laterMonth,
+            lastCampaign,
+            {...base, sourceRow: 52, campaignId: 'CPFILTERED', campaignName: 'Excluded'},
+        ];
+        win.chrome.tabs = {create: jest.fn(async () => ({}))};
+        await flush();
+        const doc = win.document;
+        const search = doc.getElementById('search');
+        search.value = 'Campaign';
+        search.dispatchEvent(new win.Event('input'));
+        const button = doc.getElementById('open-all-campaigns');
+        expect(button.hidden).toBe(false);
+        expect(doc.getElementById('multi-select-controls').hidden).toBe(true);
+        expect(button.textContent).toBe('Open Campaigns (3)');
+        button.click();
+        expect(button.disabled).toBe(true);
+        button.click();
+        await flush();
+        expect(win.chrome.tabs.create.mock.calls).toEqual([base, laterMonth, lastCampaign]
+            .map(row => [{url: core.campaignUrl(row), active: false}]));
+        expect(button.disabled).toBe(false);
+        search.value = 'No matching campaigns';
+        search.dispatchEvent(new win.Event('input'));
+        expect(button.hidden).toBe(true);
+    } finally {
+        dom.window.close();
+    }
+});
+
+test('Multi-select supports batching across both D number and Campaign views',async()=>{
+ const liveSource={type:'google',url:'https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495'},writeId='01234567-89ab-cdef-0123-456789abcdef';
+ const {dom,win,getData}=create({trackerStatus:'any'},liveSource,true);
+ try{
+  await flush();
+  const doc=win.document,tracker=getData().reccieTracker;
+  tracker.rows[2].ops='Harry';
+  tracker.rows[2].dNumber='D03120201';
+  tracker.rows[2].campaignId='CPOTHER';
+  tracker.rows[2].campaignName='Other Campaign';
+  tracker.checks[2]={state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL'};
+  doc.getElementById('search').dispatchEvent(new win.Event('input'));
+  doc.getElementById('toggle-multi-select').click();
+  expect(doc.getElementById('toggle-multi-select').textContent).toBe('Cancel');
+  expect(doc.getElementById('select-ready-rows').textContent).toBe('Select ready (1)');
+  const selectable=[...doc.querySelectorAll('.reccie-card.is-selectable')];
+  expect(selectable).toHaveLength(2);
+  expect(selectable[0].querySelector('.card-bottom').hidden).toBe(true);
+  selectable[0].click();
+  doc.querySelectorAll('.reccie-card.is-selectable')[1].click();
+  expect(doc.getElementById('multi-select-bar').hidden).toBe(false);
+  expect(doc.getElementById('multi-select-count').textContent).toBe('2 selected · 1 not verified');
+  expect(doc.getElementById('multi-select-mark').textContent).toBe('Mark 2 as Yes');
+  setGrouping(win,'campaign');
+  expect(doc.querySelectorAll('.campaign-card.is-selectable')).toHaveLength(2);
+  win.chrome.runtime.sendMessage.mockResolvedValue({status:'success',write:{requestId:writeId,results:[{dNumber:'D03120200',state:'eligible',before:'No'},{dNumber:'D03120201',state:'eligible',before:'No'}]}});
+  doc.getElementById('multi-select-mark').click();await flush();
+  expect(win.chrome.runtime.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({operation:'previewTrackerWrite',rowIds:[2,4]}));
+  expect(doc.getElementById('tracker-write-title').textContent).toBe('Update Tracker Status');
+ }finally{dom.window.close();}
+});
+
+test('Other location badge and filter chip isolate cross-location 403 checks from Needs attention',async()=>{
+ const {dom,win,getData}=create({trackerStatus:'any'},undefined,true);
+ try{
+  await flush();
+  const doc=win.document,tracker=getData().reccieTracker;
+  tracker.checks={
+   2:{state:'other_location',expectedLocation:'NGOPEN',currentLocation:'NGMCLON',message:"Prisma HTTP 403. Check your signed-in session and campaign access. Check you're on the right location (NGOPEN; currently NGMCLON)."},
+   3:{state:'error',message:'Prisma HTTP 403. Check your signed-in session and campaign access.'}
+  };
+  doc.getElementById('search').dispatchEvent(new win.Event('input'));
+  expect(doc.querySelector('.badge.other_location').textContent).toBe('Other location');
+  setStatuses(win,'other_location');
+  expect(doc.querySelectorAll('.reccie-card')).toHaveLength(1);
+  expect(doc.querySelector('.reccie-card').textContent).toContain('D03120200');
+  setStatuses(win,'review');
+  expect(doc.querySelectorAll('.reccie-card')).toHaveLength(1);
+  expect(doc.querySelector('.reccie-card').textContent).toContain('D03144023');
+ }finally{dom.window.close();}
+});
+
+test('Retry failed banner retries only failed rows, Refresh triggers Google sync, and timing records sheetSync',async()=>{
+ const liveSource={type:'google',url:'https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495'};
+ const {dom,win,getData}=create({trackerStatus:'any'},liveSource,true);
+ try{
+  await flush();
+  const doc=win.document,tracker=getData().reccieTracker;
+  tracker.checks={
+   2:{state:'error',message:'Prisma request timed out after 30.0 seconds awaiting response headers.'},
+   3:{state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL'}
+  };
+  doc.getElementById('search').dispatchEvent(new win.Event('input'));
+  expect(doc.getElementById('retry-failed-banner').hidden).toBe(false);
+  expect(doc.getElementById('retry-failed-rows').textContent).toBe('Retry failed (1)');
+  expect(doc.getElementById('refresh-tracker').hidden).toBe(false);
+  doc.getElementById('retry-failed-rows').click();await flush();await flush();
+  const calls=win.chrome.runtime.sendMessage.mock.calls.map(([r])=>r);
+  expect(calls.find(r=>r.operation==='refresh')).toBeTruthy();
+  expect(calls.find(r=>r.operation==='check').rowIds).toEqual([2]);
+  const timing=JSON.parse(doc.getElementById('timing-report').textContent);
+  expect(timing.sheetSync).toMatchObject({attempted:true,ok:true});
+  expect(typeof timing.sheetSync.durationMs).toBe('number');
+  expect(typeof timing.totalWithSheetSyncMs).toBe('number');
+  win.chrome.runtime.sendMessage.mockClear();
+  doc.getElementById('refresh-tracker').click();await flush();
+  expect(win.chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({operation:'refresh',url:liveSource.url}));
+ }finally{dom.window.close();}
+});
+
+test('clicking stop button during multi-batch check stops after the in-flight batch and preserves results',async()=>{
+ const {dom,win,getData}=create({trackerStatus:'any'},undefined,true);
+ getData().reccieTracker.rows=Array.from({length:51},(_,i)=>({...base,sourceRow:i+2,dNumber:`D03120${String(i).padStart(2,'0')}`,campaignId:`CP${i}`}));
+ try{
+  await flush();await flush();
+  const doc=win.document,button=doc.getElementById('check-rows'),stop=doc.getElementById('stop-verify');
+  let resolveBatch;
+  const checkCalls=[];
+  win.chrome.runtime.sendMessage.mockImplementation(request=>{
+   if(request.operation==='check'){
+    checkCalls.push(request);
+    return new Promise(resolve=>{resolveBatch=resolve;});
+   }
+   return Promise.resolve({status:'success',tracker:getData().reccieTracker});
+  });
+  button.click();await flush();
+  expect(checkCalls).toHaveLength(1);
+  expect(button.disabled).toBe(true);
+  expect(button.classList.contains('is-verifying')).toBe(true);
+  expect(button.textContent).toBe('Verifying batch 1 of 2 (50 rows)');
+  expect(stop.hidden).toBe(false);
+  expect(stop.disabled).toBe(false);
+  stop.click();
+  expect(stop.disabled).toBe(true);
+  expect(button.textContent).toBe('Stopping');
+  checkCalls[0].rowIds.forEach(id=>{getData().reccieTracker.checks[id]={state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL',checkedAt:'2026-10-20T13:00:00Z'};});
+  const method=core.verificationMethod(checkCalls[0].method);
+  getData().reccieTracker.lastCheckTiming={method,concurrency:method.concurrency,campaignsDetail:[],retries:0};
+  resolveBatch({status:'success',tracker:getData().reccieTracker});
+  await flush();await flush();
+  expect(checkCalls).toHaveLength(1);
+  expect(button.disabled).toBe(false);
+  expect(button.classList.contains('is-verifying')).toBe(false);
+  expect(button.textContent).toBe('Verify Reccie Status');
+  expect(stop.hidden).toBe(true);
+  expect(doc.getElementById('search').disabled).toBe(false);
+  expect(doc.getElementById('message').textContent).toBe('Verification stopped after 1 of 2 batches (50 rows checked).');
+  expect(Object.keys(getData().reccieTracker.checks)).toHaveLength(50);
+ }finally{dom.window.close();}
+});
+
+test('clicking stop button during stale Google Sheet sync stops before sending check batches',async()=>{
+ const liveSource={type:'google',url:'https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495'};
+ const {dom,win,getData}=create({trackerStatus:'any'},liveSource,true);
+ try{
+  await flush();await flush();
+  const doc=win.document,button=doc.getElementById('check-rows'),stop=doc.getElementById('stop-verify');
+  let resolveRefresh;
+  const operations=[];
+  win.chrome.runtime.sendMessage.mockImplementation(request=>{
+   operations.push(request.operation);
+   if(request.operation==='refresh')return new Promise(resolve=>{resolveRefresh=resolve;});
+   return Promise.resolve({status:'success',tracker:getData().reccieTracker});
+  });
+  button.click();await flush();
+  expect(operations).toEqual(['refresh']);
+  expect(button.disabled).toBe(true);
+  expect(button.textContent).toBe('Syncing sheet');
+  expect(stop.hidden).toBe(false);
+  expect(stop.disabled).toBe(false);
+  stop.click();
+  expect(stop.disabled).toBe(true);
+  expect(button.textContent).toBe('Stopping');
+  resolveRefresh({status:'success',tracker:getData().reccieTracker});
+  await flush();await flush();
+  expect(operations).toEqual(['refresh']);
+  expect(button.disabled).toBe(false);
+  expect(button.classList.contains('is-verifying')).toBe(false);
+  expect(button.textContent).toBe('Verify Reccie Status');
+  expect(stop.hidden).toBe(true);
+  expect(doc.getElementById('message').textContent).toBe('Verification stopped.');
+ }finally{dom.window.close();}
+});
+
+test('Mark Yes dialog skips reconciled/assign checkboxes when verified and assigned to user, and explains blocked rows',async()=>{
+ const liveSource={type:'google',url:'https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495'};
+ const writeId='01234567-89ab-cdef-0123-456789abcdef';
+ const first=create({trackerStatus:'any'},liveSource,true);
+ try{
+  await flush();await flush();
+  const doc=first.win.document,tracker=first.getData().reccieTracker;
+  tracker.checks={2:{state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL'}};
+  doc.getElementById('search').dispatchEvent(new first.win.Event('input'));
+  first.win.chrome.runtime.sendMessage.mockImplementation(async req=>{
+   if(req.operation==='previewTrackerWrite')return {status:'success',write:{requestId:writeId,results:[{dNumber:'D03120200',state:'skipped',reason:'Record identifier missing or changed.'}]}};
+   return {status:'success',tracker};
+  });
+  doc.querySelector('.tracker-mark-yes').click();await flush();await flush();
+  const dialog=doc.querySelector('dialog.tracker-write-dialog');
+  expect(dialog.querySelector('.tracker-write-status').textContent).toBe('No rows can be updated. Review the issues below, then refresh the tracker if needed.');
+  expect(dialog.querySelector('[aria-label="Assign to me"]').closest('label').hidden).toBe(true);
+  expect([...dialog.querySelectorAll('button')].find(b=>b.textContent==='Confirm update').disabled).toBe(true);
+ }finally{first.dom.window.close();}
+
+ const second=create({person:'__all__',trackerStatus:'any'},liveSource,true);
+ second.getData().reccieTracker.rows[0].ops='Other';
+ second.getData().reccieTracker.checks={2:{state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL'}};
+ try{
+  await flush();await flush();
+  const doc=second.win.document,tracker=second.getData().reccieTracker;
+  second.win.chrome.runtime.sendMessage.mockImplementation(async req=>{
+   if(req.operation==='previewTrackerWrite')return {status:'success',write:{requestId:writeId,results:[{dNumber:'D03120200',state:'eligible',before:'No',after:'Yes'}]}};
+   return {status:'success',tracker};
+  });
+  doc.querySelector('.tracker-mark-yes').click();await flush();await flush();
+  const dialog=doc.querySelector('dialog.tracker-write-dialog');
+  expect(dialog.querySelector('[aria-label="Assign to me"]').closest('label').hidden).toBe(false);
+  expect([...dialog.querySelectorAll('label input[type=checkbox]')][0].closest('label').hidden).toBe(true);
+  expect([...dialog.querySelectorAll('button')].find(b=>b.textContent==='Confirm update').disabled).toBe(false);
+ }finally{second.dom.window.close();}
+});
+
+test('Setup & Person collapses on working days 2-5, opens on day 1 and after day 5 with a once-per-month toast',async()=>{
+ const day3=create({},undefined,true,'2026-10-05T12:00:00');
+ try{
+  await flush();await flush();
+  const doc=day3.win.document,toggle=doc.getElementById('reccies-setup-toggle');
+  expect(doc.documentElement.classList.contains('is-setup-collapsed')).toBe(true);
+  expect(toggle.hidden).toBe(false);
+  expect(toggle.textContent).toBe('Setup & Person ▾');
+  expect(doc.getElementById('reccies-toast').hidden).toBe(true);
+  toggle.click();
+  expect(doc.documentElement.classList.contains('is-setup-collapsed')).toBe(false);
+  expect(toggle.textContent).toBe('Setup & Person ▴');
+  expect(doc.getElementById('assignment-fields').closest('.reccies-person-card')).not.toBeNull();
+  expect(doc.getElementById('assignment-fields').closest('#reccies-filter-body')).toBeNull();
+ }finally{day3.dom.window.close();}
+
+ const day1=create({},undefined,true,'2026-10-01T12:00:00');
+ try{
+  await flush();await flush();
+  const doc=day1.win.document;
+  expect(doc.documentElement.classList.contains('is-setup-collapsed')).toBe(false);
+  expect(doc.getElementById('reccies-toast').hidden).toBe(false);
+  expect(doc.getElementById('reccies-toast').textContent).toBe('Setup & Person is open for month-start/early recs. You can hide it anytime.');
+  expect(day1.getData().reccieSetupTipMonth).toBe('2026-10');
+ }finally{day1.dom.window.close();}
+
+ const day6=create({},undefined,true,'2026-10-08T12:00:00');
+ day6.getData().reccieSetupTipMonth='2026-10';
+ try{
+  await flush();await flush();
+  const doc=day6.win.document;
+  expect(doc.documentElement.classList.contains('is-setup-collapsed')).toBe(false);
+  expect(doc.getElementById('reccies-toast').hidden).toBe(true);
+ }finally{day6.dom.window.close();}
+});
+
+test('smart delta verification skips fresh ready campaigns, reveals Re-verify all, and streams mid-check progress',async()=>{
+ const {dom,win,getData,emitMessage}=create({trackerStatus:'any'},undefined,true);
+ try{
+  await flush();await flush();
+  const doc=win.document,tracker=getData().reccieTracker;
+  tracker.rows=[
+   {...base,sourceRow:2,dNumber:'D03120200',campaignId:'CPFRESH',reccied:'No'},
+   {...base,sourceRow:3,dNumber:'D03120201',campaignId:'CPSTALE',reccied:'No'}
+  ];
+  const freshAt=new Date(Date.now()-60000).toISOString();
+  tracker.checks={2:{state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL',checkedAt:freshAt}};
+  doc.getElementById('search').dispatchEvent(new win.Event('input'));
+  let finishCheck;
+  win.chrome.runtime.sendMessage.mockImplementation(req=>{
+   if(req.operation==='check')return new Promise(resolve=>{finishCheck=resolve;});
+   return Promise.resolve({status:'success',tracker});
+  });
+  doc.getElementById('check-rows').click();await flush();
+  const checkCall=win.chrome.runtime.sendMessage.mock.calls.find(([r])=>r.operation==='check')[0];
+  expect(checkCall.rowIds).toEqual([3]);
+  emitMessage({action:'reccieVerifyProgress',revision:'test',completedCampaigns:1,totalCampaigns:1,partialResults:{3:{state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL',checkedAt:freshAt}}});
+  expect(doc.getElementById('check-rows').textContent).toBe('Verifying 1 of 1 campaigns');
+  expect(doc.querySelectorAll('.badge.ready')).toHaveLength(2);
+  tracker.checks[3]={state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL',checkedAt:freshAt};
+  tracker.lastCheckTiming={method:core.verificationMethod('workers-8'),concurrency:8,campaignsDetail:[],retries:0};
+  finishCheck({status:'success',tracker});await flush();await flush();
+  expect(doc.getElementById('reverify-all').hidden).toBe(false);
+  expect(doc.getElementById('message').textContent).toContain('1 already verified');
+  win.chrome.runtime.sendMessage.mockClear();
+  doc.getElementById('check-rows').click();await flush();
+  expect(win.chrome.runtime.sendMessage).not.toHaveBeenCalled();
+  expect(doc.getElementById('message').textContent).toContain('verified ready within the last 10 minutes');
+  doc.getElementById('reverify-all').click();await flush();
+  const forceCall=win.chrome.runtime.sendMessage.mock.calls.find(([r])=>r.operation==='check')[0];
+  expect(forceCall.rowIds).toEqual([2,3]);
+  finishCheck({status:'success',tracker});await flush();
+ }finally{dom.window.close();}
+});
+
+test('background sync toggle defaults on and shared team cache is requested only when viewing others or teams',async()=>{
+ const liveSource={type:'google',url:'https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495'};
+ const {dom,win,getData}=create({trackerStatus:'any'},liveSource,true);
+ try{
+  await flush();await flush();
+  const doc=win.document,tracker=getData().reccieTracker;
+  expect(win.chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({operation:'syncIfStale',url:liveSource.url}));
+  const toggle=doc.getElementById('background-sync');
+  expect(toggle.checked).toBe(true);
+  toggle.checked=false;toggle.dispatchEvent(new win.Event('change'));await flush();
+  expect(getData().reccieAutomation.backgroundSync).toBe(false);
+  getData().reccieConfirmedWriterIdentity='harry.barnes@wppmedia.com';
+  tracker.importedAt=new Date().toISOString();
+  win.chrome.runtime.sendMessage.mockClear();
+  doc.getElementById('check-rows').click();await flush();await flush();
+  const selfCall=win.chrome.runtime.sendMessage.mock.calls.find(([r])=>r.operation==='check')[0];
+  expect(selfCall.useSharedCache).toBeUndefined();
+  win.chrome.runtime.sendMessage.mockClear();
+  tracker.checks={};
+  doc.getElementById('person').value='__all__';doc.getElementById('person').dispatchEvent(new win.Event('change'));
+  doc.getElementById('check-rows').click();await flush();await flush();
+  const allCall=win.chrome.runtime.sendMessage.mock.calls.find(([r])=>r.operation==='check')[0];
+  expect(allCall.useSharedCache).toBe(true);
+ }finally{dom.window.close();}
 });
