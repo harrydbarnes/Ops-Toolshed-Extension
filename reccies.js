@@ -6,6 +6,7 @@
     let tracker = null, busy = false, verifying = false, cancelRequested = false, limit = 40, latestTiming = null, mode = 'main', mainMonth = '';
     let openingCampaigns = false, hasFreshReadySkipped = false;
     let pendingTrackerSave = false, postVerifyBannerVisible = false, multiSelectMode = false;
+    let pendingTrackerSnapshot = null, dismissedAutoBannerAt = '';
     const selectedSourceRows = new Set();
     const exitMultiSelect = () => { multiSelectMode = false; selectedSourceRows.clear(); };
     const readyToMarkRows = () => shownRows().filter(row => !row.issue && row.reccied.trim().toLowerCase() !== 'yes' && tracker?.checks?.[row.sourceRow]?.state === 'ready');
@@ -375,6 +376,15 @@
         document.querySelectorAll('.tracker-mark-yes,.tracker-note').forEach(button=>{button.disabled=value;});
         segmentBindings.forEach(sync=>sync());
         window.reccieUi?.updateFilters();
+        if (!value && pendingTrackerSnapshot) {
+            const next = pendingTrackerSnapshot;
+            pendingTrackerSnapshot = null;
+            if (next.month === $('report-month').value) {
+                tracker = next;
+                people();
+                render();
+            }
+        }
         if(!value)void syncSavedTracker();
     }
     async function syncSavedTracker(){
@@ -521,23 +531,28 @@
         if (!canWrite) { exitMultiSelect(); postVerifyBannerVisible = false; }
         const eligibleSet = new Set(shown.filter(r => !r.issue && r.reccied.trim().toLowerCase() !== 'yes').map(r => r.sourceRow));
         for (const id of [...selectedSourceRows]) { if (!eligibleSet.has(id)) selectedSourceRows.delete(id); }
+        const savingSet = inFlightAutoSaveSet();
         const ready = canWrite ? readyToMarkRows() : [];
+        const autoSavingReady = ready.length > 0 && ready.every(row => savingSet.has(row.sourceRow));
         const showBanner = canWrite && postVerifyBannerVisible && ready.length > 0;
         if ($('post-verify-banner')) {
             $('post-verify-banner').hidden = !showBanner;
             $('post-verify-banner').classList.toggle('is-open', showBanner);
             if (showBanner) {
                 const automatic = $('auto-mark-tracker').checked;
-                $('post-verify-mark').hidden = pendingTrackerSave;
+                $('post-verify-mark').hidden = pendingTrackerSave || autoSavingReady;
                 $('post-verify-banner').querySelector('.post-verify-sub').textContent = pendingTrackerSave
                     ? 'Save still in progress. Refresh before trying again.'
-                    : automatic
-                        ? 'Still marked No in the tracker. Click to review and update.'
-                        : 'Ready to mark Yes in the tracker.';
+                    : autoSavingReady
+                        ? 'Auto-saving to the tracker...'
+                        : automatic
+                            ? 'Still marked No in the tracker. Click to review and update.'
+                            : 'Ready to mark Yes in the tracker.';
                 $('post-verify-title').textContent = `${ready.length} verified ready in Prisma`;
                 $('post-verify-mark').textContent = ready.length > 100 ? 'Mark first 100 as Yes' : `Mark ${ready.length} as Yes`;
             }
         }
+        renderAutoSaveBanner();
         const failedRows = !observed() ? shown.filter(r => !r.issue && tracker?.checks?.[r.sourceRow]?.state === 'error') : [];
         if ($('retry-failed-banner')) {
             $('retry-failed-banner').hidden = failedRows.length === 0;
@@ -1330,10 +1345,73 @@
             job.campaignId === result.campaignId && job.due === result.due &&
             (!result.months || result.months.includes(job.month)));
     }
+    function isAutoSavingNow() {
+        if (currentAutomationResult?.state !== 'saving') return false;
+        const lastAutoAt = tracker?.lastAutoUpdate?.at || '';
+        return !lastAutoAt || lastAutoAt < (currentAutomationResult.at || '');
+    }
+    function inFlightAutoSaveSet() {
+        if (!isAutoSavingNow()) return new Set();
+        if (currentAutomationResult.mode && currentAutomationResult.mode !== mode) return new Set();
+        if (currentAutomationResult.month && currentAutomationResult.month !== $('report-month').value) return new Set();
+        return new Set(Array.isArray(currentAutomationResult.rowIds) ? currentAutomationResult.rowIds : []);
+    }
+    function renderAutoSaveBanner() {
+        const banner = $('reccies-auto-banner');
+        if (!banner) return;
+        if (isAutoSavingNow()) {
+            const rowCount = Array.isArray(currentAutomationResult.rowIds) ? currentAutomationResult.rowIds.length : 0;
+            const wrap = document.createElement('span');
+            wrap.className = 'reccies-auto-content';
+            const spinner = document.createElement('span');
+            spinner.className = 'reccies-auto-spinner';
+            spinner.setAttribute('aria-hidden', 'true');
+            const label = document.createElement('span');
+            label.className = 'reccies-auto-text';
+            label.textContent = rowCount ? `Auto-saving ${rowCount} ${rowCount === 1 ? 'D number' : 'D numbers'}...` : (currentAutomationResult.message || 'Auto-saving to the tracker...');
+            wrap.append(spinner, label);
+            banner.className = 'reccies-auto-banner is-saving';
+            banner.replaceChildren(wrap);
+            banner.hidden = false;
+            return;
+        }
+        const lastAuto = tracker?.lastAutoUpdate;
+        const hasLastNotice = Boolean(lastAuto?.at && (lastAuto.saved > 0 || lastAuto.pending > 0 || lastAuto.error));
+        const hasRunError = Boolean(currentAutomationResult?.at && currentAutomationResult.state === 'error');
+        const notice = hasLastNotice && (!hasRunError || lastAuto.at >= currentAutomationResult.at)
+            ? { at: lastAuto.at, kind: (lastAuto.error || lastAuto.pending > 0) ? 'error' : 'complete', text: lastAuto.error || (lastAuto.pending > 0 ? 'Auto-save is still pending confirmation.' : `Auto-saved ${lastAuto.saved} ${lastAuto.saved === 1 ? 'D number' : 'D numbers'} to Yes`) }
+            : hasRunError
+                ? { at: currentAutomationResult.at, kind: 'error', text: currentAutomationResult.message || 'Auto-save encountered an error.' }
+                : null;
+        if (!notice || notice.at === dismissedAutoBannerAt) {
+            banner.hidden = true;
+            banner.className = 'reccies-auto-banner';
+            banner.replaceChildren();
+            return;
+        }
+        const textEl = document.createElement('span');
+        textEl.className = 'reccies-auto-text';
+        textEl.textContent = notice.text;
+        const dismiss = document.createElement('button');
+        dismiss.type = 'button';
+        dismiss.className = 'reccies-auto-dismiss';
+        dismiss.setAttribute('aria-label', 'Dismiss auto-save notice');
+        dismiss.textContent = '×';
+        dismiss.addEventListener('click', () => {
+            dismissedAutoBannerAt = notice.at;
+            banner.hidden = true;
+            banner.className = 'reccies-auto-banner';
+            banner.replaceChildren();
+        });
+        banner.className = `reccies-auto-banner ${notice.kind === 'error' ? 'is-error' : 'is-complete'}`;
+        banner.replaceChildren(textEl, dismiss);
+        banner.hidden = false;
+    }
     function showAutomationResult(result){
         clearTimeout(noticeTimer);
         clearTimeout(scheduledNoticeTimer);
         currentAutomationResult = result;
+        renderAutoSaveBanner();
         const missingBooking = result?.kind === 'missing-main-booking';
         if (!result || result.state === 'skipped' || result.message === 'No matching assigned rows in a connected tracker report.' ||
             (isQueueNotice(result) && !hasQueuedJob(result)) ||
@@ -1419,13 +1497,20 @@
             financialJobsChanged = true;
             financialJobs = changes.reccieFinancialJobs.newValue || {};
         }
-        if(changes.reccieAutomationLastRun){automationResultVersion++;showAutomationResult(changes.reccieAutomationLastRun.newValue);}
+        if(changes.reccieAutomationLastRun){
+            automationResultVersion++;
+            showAutomationResult(changes.reccieAutomationLastRun.newValue);
+            if(changes.reccieAutomationLastRun.newValue?.state==='saving')render();
+        }
         else if (changes.reccieFinancialJobs && isQueueNotice(currentAutomationResult) && wasQueued !== hasQueuedJob(currentAutomationResult)) {
             showAutomationResult(currentAutomationResult);
         }
         if(changes.reccieAutomation){syncAutomationInputs(changes.reccieAutomation.newValue||{});updateModeBadge();}
         const key=core.trackerKey(mode,$('report-month').value);
-        if(changes[key]?.newValue?.month===$('report-month').value&&!busy){tracker=changes[key].newValue;people();render();}
+        if(changes[key]?.newValue?.month===$('report-month').value){
+            if(!busy){pendingTrackerSnapshot=null;tracker=changes[key].newValue;people();render();}
+            else{pendingTrackerSnapshot=changes[key].newValue;}
+        }
     });
     chrome.storage.local.get('reccieAutomation').then(data=>{ syncAutomationInputs(data.reccieAutomation||{});updateModeBadge(); }).catch(()=>{});
     $('debug-workers').addEventListener('input', () => { $('debug-worker-count').value = $('debug-workers').value; });

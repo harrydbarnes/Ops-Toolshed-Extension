@@ -85,7 +85,7 @@ export async function autoMarkVerified(tracker,request,context){
             const writeMeta={financial:!!request.financial,...(cover?{cover}:{}),remaining};
             requestId=crypto.randomUUID();
             await saveAutoReceipt(requestId,mode,request.month,writeMeta);
-            await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),state:'saving',message:`Saving ${rows.length} D numbers; ${eligible.length-offset-rows.length} remaining.`}});
+            await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),state:'saving',mode,month:request.month,rowIds:rows.map(r=>r.sourceRow),message:`Saving ${rows.length} D numbers; ${eligible.length-offset-rows.length} remaining.`}});
             let result;
             try{
                 result=await dispatchTrackerWrite({operation:'autoCommitTrackerWrite',requestId,mode,month:request.month,revision:current.revision,rowIds:rows.map(r=>r.sourceRow),...(assignToMe?{assignToMe:true}:{}),...(clearComments?{clearComments:true}:{})},{...context,automatic:true,beforeCommit});

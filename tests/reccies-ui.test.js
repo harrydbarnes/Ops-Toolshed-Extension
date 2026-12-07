@@ -1798,3 +1798,79 @@ test('background sync toggle defaults on and shared team cache is requested only
   expect(allCall.useSharedCache).toBe(true);
  }finally{dom.window.close();}
 });
+
+test('background tracker update arriving while busy is stashed and applied when busy clears',async()=>{
+ const liveSource={type:'google',url:'https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495'};
+ const {dom,win,getData}=create({trackerStatus:'outstanding'},liveSource,true);
+ const notifyStorage=(changes,area)=>win.chrome.storage.onChanged.addListener.mock.calls.forEach(([fn])=>fn(changes,area));
+ try{
+  await flush();await flush();
+  const doc=win.document,tracker=getData().reccieTracker;
+  tracker.importedAt=new Date().toISOString();
+  let finishCheck;
+  win.chrome.runtime.sendMessage.mockImplementation(req=>{
+   if(req.operation==='check')return new Promise(resolve=>{finishCheck=resolve;});
+   return Promise.resolve({status:'success',tracker});
+  });
+  doc.getElementById('check-rows').click();await flush();
+  const updated=structuredClone(tracker);
+  updated.rows[0].reccied='Yes';
+  updated.checks={2:{state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL',checkedAt:'2026-12-07T10:56:00Z'}};
+  updated.lastAutoUpdate={at:'2026-12-07T10:56:01Z',saved:1,pending:0,error:'',eligible:1};
+  notifyStorage({reccieTracker:{oldValue:tracker,newValue:updated}},'local');await flush();
+  expect(doc.getElementById('rows').textContent).toContain('D03120200');
+  const staleResult=structuredClone(tracker);
+  staleResult.lastCheckTiming={method:core.verificationMethod('workers-8'),concurrency:8,campaignsDetail:[],retries:0};
+  finishCheck({status:'success',tracker:staleResult});await flush();
+  expect(doc.getElementById('post-verify-banner').hidden).toBe(true);
+  expect(doc.getElementById('rows').textContent).not.toContain('D03120200');
+ }finally{dom.window.close();}
+});
+
+test('pinned bottom auto-save banner shows saving, stays pinned on complete until dismissed, and shows errors',async()=>{
+ const liveSource={type:'google',url:'https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495'};
+ const {dom,win,getData}=create({trackerStatus:'any'},liveSource,true);
+ const notifyStorage=(changes,area)=>win.chrome.storage.onChanged.addListener.mock.calls.forEach(([fn])=>fn(changes,area));
+ try{
+  await flush();await flush();
+  const doc=win.document,tracker=getData().reccieTracker;
+  tracker.importedAt=new Date().toISOString();
+  win.chrome.runtime.sendMessage.mockImplementation(async req=>{
+   if(req.operation==='check'){
+    tracker.checks[2]={state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL',checkedAt:'2026-12-07T10:55:00Z'};
+    tracker.lastCheckTiming={method:core.verificationMethod('workers-8'),concurrency:8,campaignsDetail:[],retries:0};
+    return {status:'success',tracker};
+   }
+   return {status:'success',tracker};
+  });
+  doc.getElementById('check-rows').click();await flush();await flush();
+  notifyStorage({reccieAutomationLastRun:{newValue:{at:'2026-12-07T10:55:10Z',state:'saving',mode:'main',month:'2026-09',rowIds:[2],message:'Saving 1 D numbers; 0 remaining.'}}},'local');await flush();
+  const banner=doc.getElementById('reccies-auto-banner');
+  expect(banner.hidden).toBe(false);
+  expect(banner.classList.contains('is-saving')).toBe(true);
+  expect(banner.textContent).toContain('Auto-saving 1 D number');
+  expect(doc.getElementById('post-verify-mark').hidden).toBe(true);
+  expect(doc.querySelector('.post-verify-sub').textContent).toBe('Auto-saving to the tracker...');
+
+  const saved=structuredClone(tracker);
+  saved.rows[0].reccied='Yes';
+  saved.lastAutoUpdate={at:'2026-12-07T10:55:15Z',saved:1,pending:0,error:'',eligible:1};
+  notifyStorage({reccieTracker:{oldValue:tracker,newValue:saved}},'local');await flush();
+  expect(banner.hidden).toBe(false);
+  expect(banner.classList.contains('is-complete')).toBe(true);
+  expect(banner.textContent).toContain('Auto-saved 1 D number to Yes');
+  const dismiss=banner.querySelector('.reccies-auto-dismiss');
+  expect(dismiss).not.toBeNull();
+  dismiss.click();await flush();
+  expect(banner.hidden).toBe(true);
+
+  const errored=structuredClone(saved);
+  errored.lastAutoUpdate={at:'2026-12-07T10:56:00Z',saved:0,pending:0,error:'Tracker write failed.'};
+  notifyStorage({reccieTracker:{oldValue:saved,newValue:errored}},'local');await flush();
+  expect(banner.hidden).toBe(false);
+  expect(banner.classList.contains('is-error')).toBe(true);
+  expect(banner.textContent).toContain('Tracker write failed.');
+  banner.querySelector('.reccies-auto-dismiss').click();await flush();
+  expect(banner.hidden).toBe(true);
+ }finally{dom.window.close();}
+});
