@@ -150,13 +150,13 @@ button.background-progress-dismiss{position:absolute;top:50%;right:8px;transform
 .reccies-toast.is-visible{transform:translateX(-50%) translateY(0);opacity:1;pointer-events:auto}
 .reccies-toast.is-hiding{transform:translateX(-50%) translateY(24px);opacity:0;pointer-events:none}
 .reccies-toast.is-error{background:#a43139}
-.reccies-auto-banner{position:fixed;bottom:14px;left:12px;right:12px;z-index:2147483646;display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:52px;padding:14px 16px;border-radius:10px;font-size:13px;font-weight:600;color:#fff;background:#b61459;box-shadow:0 6px 20px rgba(0,0,0,.22)}
+.reccies-auto-banner{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;margin:8px 0 4px;border-radius:10px;font-size:13px;font-weight:600;background:#fdf2f6;color:#8b0f44;border:1px solid #f5c2d7}
 .reccies-auto-banner[hidden]{display:none}
 .reccies-auto-banner.is-complete{background:#fff;color:#17191c;border:1px solid #d7dae0}
-.reccies-auto-banner.is-error{background:#a43139;color:#fff}
+.reccies-auto-banner.is-error{background:#fef2f2;color:#991b1b;border:1px solid #fecaca}
 .reccies-auto-content{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
 .reccies-auto-text{min-width:0;word-break:break-word}
-.reccies-auto-spinner{width:15px;height:15px;flex:none;border:2px solid rgba(255,255,255,.35);border-top-color:#fff;border-radius:50%;animation:reccies-spin .8s linear infinite}
+.reccies-auto-spinner{width:15px;height:15px;flex:none;border:2px solid rgba(139,15,68,.25);border-top-color:#8b0f44;border-radius:50%;animation:reccies-spin .8s linear infinite}
 .reccies-auto-tick{width:18px;height:18px;flex:none;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:#216545;color:#fff}
 .reccies-auto-banner button.reccies-auto-dismiss{border:0;background:transparent;color:inherit;font-size:18px;line-height:1;min-height:0;padding:4px 6px;cursor:pointer;opacity:.75;flex:none}
 .reccies-auto-banner button.reccies-auto-dismiss:hover{opacity:1}
