@@ -1389,9 +1389,31 @@
             banner.replaceChildren();
             return;
         }
+        const content = document.createElement('span');
+        content.className = 'reccies-auto-content';
+        if (notice.kind === 'complete') {
+            const tick = document.createElement('span');
+            tick.className = 'reccies-auto-tick';
+            tick.setAttribute('aria-hidden', 'true');
+            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            svg.setAttribute('width', '11');
+            svg.setAttribute('height', '11');
+            svg.setAttribute('viewBox', '0 0 12 12');
+            svg.setAttribute('fill', 'none');
+            const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            path.setAttribute('d', 'M2.5 6.2L5 8.7L9.5 3.5');
+            path.setAttribute('stroke', 'currentColor');
+            path.setAttribute('stroke-width', '2');
+            path.setAttribute('stroke-linecap', 'round');
+            path.setAttribute('stroke-linejoin', 'round');
+            svg.append(path);
+            tick.append(svg);
+            content.append(tick);
+        }
         const textEl = document.createElement('span');
         textEl.className = 'reccies-auto-text';
         textEl.textContent = notice.text;
+        content.append(textEl);
         const dismiss = document.createElement('button');
         dismiss.type = 'button';
         dismiss.className = 'reccies-auto-dismiss';
@@ -1404,7 +1426,7 @@
             banner.replaceChildren();
         });
         banner.className = `reccies-auto-banner ${notice.kind === 'error' ? 'is-error' : 'is-complete'}`;
-        banner.replaceChildren(textEl, dismiss);
+        banner.replaceChildren(content, dismiss);
         banner.hidden = false;
     }
     function showAutomationResult(result){
