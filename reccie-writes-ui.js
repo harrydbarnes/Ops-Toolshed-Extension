@@ -309,6 +309,33 @@
                 if(working||!confirm.checked||(!instant&&!preview))return;
                 requestId=instant?(globalThis.crypto?.randomUUID?.()||`m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,12)}-${Math.random().toString(36).slice(2,12)}`):preview.requestId;
                 const args=instant?{requestId,rowIds:rows.map(r=>r.sourceRow),...(cover.checked?{assignToMe:true}:{}),...(removeComments.checked?{clearComments:true}:{})}:{requestId};
+                if(instant&&typeof options.onInstantSave==='function'){
+                    remember(requestId,context);
+                    const count=args.rowIds.length;
+                    options.onInstantSave({state:'saving',at:new Date().toISOString(),count,text:`Saving ${count} ${count===1?'D number':'D numbers'} to tracker...`});
+                    closed=true;clearTimeout(pollTimer);
+                    const finish=()=>{if(typeof dialog.close==='function')dialog.close();dialog.remove();opening=false;options.setBusy(false);};
+                    if(!window.reccieUi?.closeDialog(dialog,finish))finish();
+                    try{
+                        const res=await request('autoCommitTrackerWrite',args,context);
+                        if(res.tracker)options.updated(res.tracker,context);
+                        const write=res.write;
+                        if(write?.state==='complete'){
+                            latest=null;recover.hidden=true;
+                            const saved=write.results.filter(r=>r.state==='updated'&&r.confirmed).length;
+                            const already=write.results.filter(r=>r.state==='already_yes'&&r.confirmed).length;
+                            const other=write.results.length-saved-already;
+                            const msg=other>0?`${saved} saved Yes · ${already} already Yes · ${other} skipped or not confirmed.`:saved?`Saved ${saved} ${saved===1?'D number':'D numbers'} to Yes`:`Confirmed ${already} already Yes in tracker`;
+                            options.onInstantSave({state:other>0?'error':'complete',at:new Date().toISOString(),saved,text:msg});
+                            options.finished?.(context);
+                        }else{
+                            options.onInstantSave({state:'error',at:new Date().toISOString(),text:'Save is still pending confirmation. Use Check last tracker save under Debug.'});
+                        }
+                    }catch(error){
+                        options.onInstantSave({state:'error',at:new Date().toISOString(),text:error.message||'Could not save to tracker.'});
+                    }
+                    return;
+                }
                 work(true);remember(requestId,context);label.hidden=save.hidden=coverLabel.hidden=removeLabel.hidden=refresh.hidden=check.hidden=true;showStatus('Saving to the tracker',true);
                 try{receipt(await request(instant?'autoCommitTrackerWrite':'commitTrackerWrite',args,context));}
                 catch(error){
@@ -399,6 +426,19 @@
                 if(!selected.length)return;
                 if(selected.length>100){options.message('Select at most 100 D numbers before editing notes.',true);return;}
                 editNotes(selected);
+            },
+            quickNote(rows,phrase){
+                const context=options.context();if(!available(context)||options.busy()||!phrase)return;
+                const selected=(rows||[]).filter(r=>!r.issue);
+                if(!selected.length)return;
+                if(selected.length>100){options.message('Select at most 100 D numbers before editing notes.',true);return;}
+                const changes=selected.map(row=>{
+                    const currentStatus=row.reccied?.trim().toLowerCase()==='yes'?'Yes':'No';
+                    const parts=String(row.comments||'').split('\n');
+                    const comments=parts.includes(phrase)?String(row.comments||''):[String(row.comments||'').trimEnd(),phrase].filter(Boolean).join('\n');
+                    return {sourceRow:row.sourceRow,reccied:currentStatus,comments};
+                });
+                open(selected,false,changes);
             },
             button(rows,grouped){
                 const context=options.context();if(!available(context))return null;

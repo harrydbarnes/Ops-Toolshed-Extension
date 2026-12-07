@@ -7,12 +7,14 @@
     let openingCampaigns = false, hasFreshReadySkipped = false;
     let pendingTrackerSave = false, postVerifyBannerVisible = false, multiSelectMode = false;
     let pendingTrackerSnapshot = null, dismissedAutoBannerAt = '';
+    let teamBreakdownMinimised = false, teamBreakdownExpanded = false, instantBannerOverride = null, lastSheetCheckAt = 0;
     const selectedSourceRows = new Set();
     const exitMultiSelect = () => { multiSelectMode = false; selectedSourceRows.clear(); };
     const readyToMarkRows = () => shownRows().filter(row => !row.issue && row.reccied.trim().toLowerCase() !== 'yes' && tracker?.checks?.[row.sourceRow]?.state === 'ready');
     const manualWrites = window.reccieManualWrites?.create({
         context:()=>({tracker,mode,month:$('report-month').value,person:$('person').value}),busy:()=>busy,setBusy,message,
-        updated:(saved,context)=>{if(mode===context.mode&&$('report-month').value===context.month){tracker=saved;render();}}
+        updated:(saved,context)=>{if(mode===context.mode&&$('report-month').value===context.month){tracker=saved;render();}},
+        onInstantSave:state=>{instantBannerOverride=state;renderAutoSaveBanner();}
     });
     const observed = () => tracker?.source?.type === 'automatic' || mode === 'automatic';
     const storageKey = suffix => mode === 'main' ? (suffix === 'preferences' ? 'recciePreferences' : 'reccieLastRunTiming') : `${core.trackerKey(mode, $('report-month').value)}:${suffix}`;
@@ -355,7 +357,7 @@
     function setBusy(value) {
         busy = value;
         $('open-all-campaigns').disabled = value || openingCampaigns;
-        ['refresh-sheet', 'csv-file', 'report-month', 'sheet-url', 'forget-report', 'assignment', 'person', 'search', 'show-by', 'tracker-status', 'show-progress-bars', 'background-sync', 'post-verify-mark', 'post-verify-dismiss', 'retry-failed-rows', 'reverify-all', 'toggle-multi-select', 'select-ready-rows', 'multi-select-clear', 'multi-select-note'].forEach(id => { if ($(id)) $(id).disabled = value; });
+        ['refresh-sheet', 'csv-file', 'report-month', 'sheet-url', 'forget-report', 'assignment', 'person', 'search', 'show-by', 'tracker-status', 'show-progress-bars', 'show-team-workload', 'background-sync', 'post-verify-mark', 'post-verify-dismiss', 'retry-failed-rows', 'reverify-all', 'toggle-multi-select', 'select-ready-rows', 'multi-select-clear', 'multi-select-note'].forEach(id => { if ($(id)) $(id).disabled = value; });
         if ($('multi-select-mark')) $('multi-select-mark').disabled = value || selectedSourceRows.size > 100;
         document.querySelectorAll('[name=mode]').forEach(input => { input.disabled = value; });
         if ($('refresh-tracker')) $('refresh-tracker').disabled = value;
@@ -463,25 +465,156 @@
         }
         return Math.min(5, elapsed);
     }
+    function renderTeamBreakdown() {
+        const container = $('reccie-team-breakdown');
+        if (!container) return { showingTeamTotal: false };
+        const enabled = Boolean($('show-team-workload')?.checked);
+        const role = $('assignment').value;
+        const selected = $('person').value;
+        if (!enabled || !tracker?.rows?.length) {
+            container.hidden = true;
+            container.replaceChildren();
+            return { showingTeamTotal: false };
+        }
+        const groupsMap = new Map();
+        for (const row of tracker.rows) {
+            if (row.issue) continue;
+            const raw = row[role]?.trim() || 'Unassigned';
+            const display = role === 'buyer' && raw !== 'Unassigned'
+                ? raw.toLocaleLowerCase().replace(/(^|[\s'-])\p{L}/gu, letter => letter.toLocaleUpperCase())
+                : raw;
+            const key = display.toLocaleLowerCase();
+            let entry = groupsMap.get(key);
+            if (!entry) { entry = { name: display, no: 0, yes: 0, ready: 0, total: 0 }; groupsMap.set(key, entry); }
+            entry.total++;
+            if (row.reccied?.trim().toLowerCase() === 'yes') entry.yes++;
+            else {
+                entry.no++;
+                if (tracker.checks?.[row.sourceRow]?.state === 'ready') entry.ready++;
+            }
+        }
+        const groups = [...groupsMap.values()].sort((a, b) => (b.no - a.no) || a.name.localeCompare(b.name));
+        if (!groups.length) {
+            container.hidden = true;
+            container.replaceChildren();
+            return { showingTeamTotal: false };
+        }
+        const teamYes = groups.reduce((s, g) => s + g.yes, 0);
+        const teamTotal = groups.reduce((s, g) => s + g.total, 0);
+        const teamNo = teamTotal - teamYes;
+        const unitLabel = role === 'group' ? 'groups' : 'people';
+
+        container.hidden = false;
+        const head = document.createElement('div');
+        head.className = 'reccie-team-head';
+        const titleWrap = document.createElement('span');
+        const strong = document.createElement('span');
+        strong.textContent = 'Team breakdown ';
+        const meta = document.createElement('span');
+        meta.className = 'reccie-team-head-meta';
+        meta.textContent = `· ${teamNo} No across ${groups.length} ${groups.length === 1 ? (role === 'group' ? 'group' : 'person') : unitLabel}`;
+        titleWrap.append(strong, meta);
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'reccie-team-toggle';
+        toggleBtn.textContent = teamBreakdownMinimised ? 'Show' : 'Minimise';
+        toggleBtn.addEventListener('click', () => { teamBreakdownMinimised = !teamBreakdownMinimised; renderProgressBars(); });
+        head.append(titleWrap, toggleBtn);
+
+        if (teamBreakdownMinimised) {
+            container.replaceChildren(head);
+            return { showingTeamTotal: false };
+        }
+
+        let visible = teamBreakdownExpanded ? groups : groups.slice(0, 3);
+        const selectedKey = selected?.toLocaleLowerCase();
+        if (!teamBreakdownExpanded && selected && !['', '__all__'].includes(selected) && !visible.some(g => g.name.toLocaleLowerCase() === selectedKey)) {
+            const match = groups.find(g => g.name.toLocaleLowerCase() === selectedKey);
+            if (match) visible = [...visible, match];
+        }
+        const rowsWrap = document.createElement('div');
+        rowsWrap.className = 'reccie-team-rows';
+        visible.forEach(item => {
+            const pct = item.total ? Math.round((item.yes / item.total) * 100) : 0;
+            const active = Boolean(selected && selected !== '__all__' && item.name.toLocaleLowerCase() === selectedKey);
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `reccie-team-row${active ? ' is-active' : ''}`;
+            const top = document.createElement('div');
+            top.className = 'reccie-team-row-top';
+            const nameSpan = document.createElement('span');
+            nameSpan.className = 'reccie-team-name';
+            nameSpan.append(document.createTextNode(item.name));
+            if (active) {
+                const pill = document.createElement('span');
+                pill.className = 'reccie-team-viewing';
+                pill.textContent = 'Viewing';
+                nameSpan.append(' ', pill);
+            }
+            const stats = document.createElement('span');
+            stats.className = 'reccie-team-stats';
+            if (item.ready) {
+                const readyPill = document.createElement('span');
+                readyPill.className = 'reccie-team-ready';
+                readyPill.textContent = `${item.ready} ready`;
+                stats.append(readyPill, ' ');
+            }
+            const noStrong = document.createElement('strong');
+            noStrong.textContent = `${item.no} No`;
+            stats.append(noStrong, ` · ${item.yes}/${item.total}`);
+            top.append(nameSpan, stats);
+            const bar = document.createElement('div');
+            bar.className = 'reccie-team-bar';
+            const fill = document.createElement('span');
+            fill.style.width = `${pct}%`;
+            bar.append(fill);
+            btn.append(top, bar);
+            btn.addEventListener('click', () => {
+                const personSelect = $('person');
+                if (active) personSelect.value = '__all__';
+                else if ([...personSelect.options].some(o => o.value === item.name)) personSelect.value = item.name;
+                else personSelect.value = '__all__';
+                personSelect.dispatchEvent(new Event('change'));
+            });
+            rowsWrap.append(btn);
+        });
+
+        const nodes = [head, rowsWrap];
+        if (groups.length > 3) {
+            const expand = document.createElement('button');
+            expand.type = 'button';
+            expand.className = 'reccie-team-expand';
+            expand.textContent = teamBreakdownExpanded ? 'Show top 3' : `Show all ${groups.length} ${unitLabel}`;
+            expand.addEventListener('click', () => { teamBreakdownExpanded = !teamBreakdownExpanded; renderProgressBars(); });
+            nodes.push(expand);
+        }
+        container.replaceChildren(...nodes);
+        return { showingTeamTotal: true, yes: teamYes, total: teamTotal };
+    }
     function renderProgressBars() {
         const panel = $('reccie-progress');
         const visible = $('show-progress-bars').checked && !!tracker && tracker.month === $('report-month').value && !observed() && !!$('person').value;
         panel.hidden = !visible;
         if (!visible) return;
 
+        const breakdown = renderTeamBreakdown();
         const assigned = myRows();
-        const marked = assigned.filter(row => row.reccied.toLowerCase() === 'yes').length;
+        const marked = breakdown.showingTeamTotal ? breakdown.yes : assigned.filter(row => row.reccied.toLowerCase() === 'yes').length;
+        const totalCount = breakdown.showingTeamTotal ? breakdown.total : assigned.length;
         const elapsed = elapsedWorkingDays($('report-month').value);
-        const percent = assigned.length ? Math.round(marked / assigned.length * 100) : 0;
+        const percent = totalCount ? Math.round(marked / totalCount * 100) : 0;
         $('reccie-time-progress').value = elapsed;
         $('reccie-time-progress-label').textContent = `${elapsed.toFixed(1).replace(/\.0$/, '')} / 5 working days · ${Math.round(elapsed/5*100)}%`;
         $('reccie-time-progress').setAttribute('aria-valuetext', `${elapsed.toFixed(1).replace(/\.0$/, '')} of 5 working days elapsed`);
+        if ($('reccie-tracker-progress-title')) {
+            $('reccie-tracker-progress-title').textContent = breakdown.showingTeamTotal ? 'Team progress' : 'Tracker progress';
+        }
         const trackerProgress = $('reccie-tracker-progress');
-        trackerProgress.max = Math.max(1, assigned.length);
+        trackerProgress.max = Math.max(1, totalCount);
         trackerProgress.value = marked;
-        trackerProgress.setAttribute('aria-valuetext', assigned.length ? `${marked} of ${assigned.length} assigned rows marked Yes` : 'No assigned rows');
-        $('reccie-tracker-progress-label').textContent = assigned.length ? `${marked} / ${assigned.length} marked Yes · ${percent}%` : 'No assigned rows';
-        $('reccie-progress-remaining').textContent = `${(assigned.length - marked).toLocaleString()} remaining`;
+        trackerProgress.setAttribute('aria-valuetext', totalCount ? `${marked} of ${totalCount} rows marked Yes` : 'No assigned rows');
+        $('reccie-tracker-progress-label').textContent = totalCount ? `${marked} / ${totalCount} marked Yes · ${percent}%` : 'No assigned rows';
+        $('reccie-progress-remaining').textContent = `${(totalCount - marked).toLocaleString()} remaining`;
     }
     function mismatchWarning(rows, grouped = false) {
         const mismatches = rows.filter(row => trackerMismatch(row, tracker.checks?.[row.sourceRow]));
@@ -736,8 +869,10 @@
                     : `${selectedRows.length} selected · ${unverified} not verified`;
                 $('multi-select-mark').textContent = selectedRows.length > 100 ? 'Max 100 per save' : `Mark ${selectedRows.length} as Yes`;
                 $('multi-select-mark').disabled = busy || selectedRows.length > 100;
+                document.querySelectorAll('.multi-select-preset').forEach(btn => { btn.disabled = busy || selectedRows.length > 100; });
             } else {
                 $('multi-select-mark').textContent = '';
+                document.querySelectorAll('.multi-select-preset').forEach(btn => { btn.disabled = true; });
             }
         }
     }
@@ -909,9 +1044,9 @@
                 render();
             }
             if (tracker?.source?.type === 'google' && tracker?.source?.url) {
-                const importedAtMs = Date.parse(tracker.importedAt || '');
-                if (Number.isFinite(importedAtMs)) sheetSync.reportAgeMs = Math.max(0, Date.now() - importedAtMs);
-                const sheetStale = !Number.isFinite(importedAtMs) || (Date.now() - importedAtMs) >= SHEET_AUTO_SYNC_STALE_MS;
+                const importedAtMs = Math.max(Date.parse(tracker.importedAt || '') || 0, lastSheetCheckAt);
+                if (importedAtMs) sheetSync.reportAgeMs = Math.max(0, Date.now() - importedAtMs);
+                const sheetStale = !importedAtMs || (Date.now() - importedAtMs) >= SHEET_AUTO_SYNC_STALE_MS;
                 if (sheetStale) {
                     sheetSync.attempted = true;
                     const syncStarted = performance.now();
@@ -919,7 +1054,8 @@
                     $('check-rows').classList.add('is-verifying');
                     $('check-rows').innerHTML = '<span class="button-spinner" aria-hidden="true"></span><span>Syncing sheet</span>';
                     try {
-                        await send('refresh', { url: tracker.source.url, month: $('report-month').value, preserveChecks: true }, sheetSync);
+                        await send('refresh', { url: tracker.source.url, month: $('report-month').value, preserveChecks: true, skipIfUnchanged: true }, sheetSync);
+                        lastSheetCheckAt = Date.now();
                         sheetSync.ok = true;
                         sheetSync.durationMs = Math.round(performance.now() - syncStarted);
                         people();
@@ -1257,6 +1393,9 @@
     $('multi-select-clear')?.addEventListener('click', () => { selectedSourceRows.clear(); syncMultiSelectUi(); });
     $('multi-select-mark')?.addEventListener('click', () => manualWrites?.markYes(shownRows().filter(r => selectedSourceRows.has(r.sourceRow))));
     $('multi-select-note')?.addEventListener('click', () => manualWrites?.editNotes(shownRows().filter(r => selectedSourceRows.has(r.sourceRow))));
+    document.querySelectorAll('.multi-select-preset').forEach(btn => {
+        btn.addEventListener('click', () => manualWrites?.quickNote(shownRows().filter(r => selectedSourceRows.has(r.sourceRow)), btn.dataset.preset));
+    });
     document.addEventListener('keydown', event => {
         if (event.key === 'Escape' && multiSelectMode && !document.querySelector('dialog[open]')) {
             exitMultiSelect();
@@ -1335,6 +1474,11 @@
         try { await chrome.storage.local.set({reccieProgressBarsEnabled:enabled}); renderProgressBars(); showToast(enabled ? 'Progress bars enabled.' : 'Progress bars hidden.'); }
         catch(error) { $('show-progress-bars').checked=!enabled; renderProgressBars(); message(error.message,true); showToast(error.message, true); }
     });
+    $('show-team-workload')?.addEventListener('change', async()=>{
+        const enabled=$('show-team-workload').checked;
+        try { await chrome.storage.local.set({reccieTeamWorkloadEnabled:enabled}); renderProgressBars(); showToast(enabled ? 'Team workload summary enabled.' : 'Team workload summary hidden.'); }
+        catch(error) { $('show-team-workload').checked=!enabled; renderProgressBars(); message(error.message,true); showToast(error.message, true); }
+    });
     let dismissedAutomationResult = null, currentAutomationResult = null, automationResultVersion = 0, noticeTimer = null;
     let automationNoticeContext, scheduledNoticeTimer;
     let financialJobs = {}, financialJobsChanged = false;
@@ -1359,8 +1503,9 @@
     function renderAutoSaveBanner() {
         const banner = $('reccies-auto-banner');
         if (!banner) return;
-        if (isAutoSavingNow()) {
-            const rowCount = Array.isArray(currentAutomationResult.rowIds) ? currentAutomationResult.rowIds.length : 0;
+        const instantSaving = instantBannerOverride?.state === 'saving';
+        if (isAutoSavingNow() || instantSaving) {
+            const rowCount = !instantSaving && Array.isArray(currentAutomationResult?.rowIds) ? currentAutomationResult.rowIds.length : 0;
             const wrap = document.createElement('span');
             wrap.className = 'reccies-auto-content';
             const spinner = document.createElement('span');
@@ -1368,21 +1513,28 @@
             spinner.setAttribute('aria-hidden', 'true');
             const label = document.createElement('span');
             label.className = 'reccies-auto-text';
-            label.textContent = rowCount ? `Auto-saving ${rowCount} ${rowCount === 1 ? 'D number' : 'D numbers'}...` : (currentAutomationResult.message || 'Auto-saving to the tracker...');
+            label.textContent = instantSaving
+                ? (instantBannerOverride.text || 'Saving to the tracker...')
+                : (rowCount ? `Auto-saving ${rowCount} ${rowCount === 1 ? 'D number' : 'D numbers'}...` : (currentAutomationResult.message || 'Auto-saving to the tracker...'));
             wrap.append(spinner, label);
             banner.className = 'reccies-auto-banner is-saving';
             banner.replaceChildren(wrap);
             banner.hidden = false;
             return;
         }
+        const candidates = [];
         const lastAuto = tracker?.lastAutoUpdate;
-        const hasLastNotice = Boolean(lastAuto?.at && (lastAuto.saved > 0 || lastAuto.pending > 0 || lastAuto.error));
-        const hasRunError = Boolean(currentAutomationResult?.at && currentAutomationResult.state === 'error');
-        const notice = hasLastNotice && (!hasRunError || lastAuto.at >= currentAutomationResult.at)
-            ? { at: lastAuto.at, kind: (lastAuto.error || lastAuto.pending > 0) ? 'error' : 'complete', text: lastAuto.error || (lastAuto.pending > 0 ? 'Auto-save is still pending confirmation.' : `Auto-saved ${lastAuto.saved} ${lastAuto.saved === 1 ? 'D number' : 'D numbers'} to Yes`) }
-            : hasRunError
-                ? { at: currentAutomationResult.at, kind: 'error', text: currentAutomationResult.message || 'Auto-save encountered an error.' }
-                : null;
+        if (lastAuto?.at && (lastAuto.saved > 0 || lastAuto.pending > 0 || lastAuto.error)) {
+            candidates.push({ at: lastAuto.at, kind: (lastAuto.error || lastAuto.pending > 0) ? 'error' : 'complete', text: lastAuto.error || (lastAuto.pending > 0 ? 'Auto-save is still pending confirmation.' : `Auto-saved ${lastAuto.saved} ${lastAuto.saved === 1 ? 'D number' : 'D numbers'} to Yes`) });
+        }
+        if (currentAutomationResult?.at && currentAutomationResult.state === 'error') {
+            candidates.push({ at: currentAutomationResult.at, kind: 'error', text: currentAutomationResult.message || 'Auto-save encountered an error.' });
+        }
+        if (instantBannerOverride?.at && ['complete', 'error'].includes(instantBannerOverride.state)) {
+            candidates.push({ at: instantBannerOverride.at, kind: instantBannerOverride.state === 'error' ? 'error' : 'complete', text: instantBannerOverride.text });
+        }
+        candidates.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+        const notice = candidates[0] || null;
         if (!notice || notice.at === dismissedAutoBannerAt) {
             banner.hidden = true;
             banner.className = 'reccies-auto-banner';
@@ -1550,10 +1702,11 @@
     }
     (async () => {
         try {
-            const stored = await chrome.storage.local.get(['reccieTracker','recciePreferences','reccieLastRunTiming','reccieProgressBarsEnabled','reccieMonthConfirmed','reccieViewMode','reccieAutomation','reccieSetupTipMonth']);
+            const stored = await chrome.storage.local.get(['reccieTracker','recciePreferences','reccieLastRunTiming','reccieProgressBarsEnabled','reccieTeamWorkloadEnabled','reccieMonthConfirmed','reccieViewMode','reccieAutomation','reccieSetupTipMonth']);
             syncAutomationInputs(stored.reccieAutomation || {});
             tracker = stored.reccieTracker || null;
             $('show-progress-bars').checked = stored.reccieProgressBarsEnabled !== false;
+            if ($('show-team-workload')) $('show-team-workload').checked = stored.reccieTeamWorkloadEnabled === true;
 
             const previous = new Date(); previous.setDate(1); previous.setMonth(previous.getMonth() - 1);
             mainMonth=tracker?.month || (stored.reccieMonthConfirmed?`${previous.getFullYear()}-${String(previous.getMonth() + 1).padStart(2, '0')}`:'');

@@ -24,9 +24,10 @@
             <progress id="reccie-time-progress" max="5" value="0" aria-label="Time gone in the first five working days"></progress>
         </div>
         <div class="reccie-progress-metric">
-            <div class="reccie-progress-label"><span>Tracker progress</span><span id="reccie-tracker-progress-label"></span></div>
+            <div class="reccie-progress-label"><span id="reccie-tracker-progress-title">Tracker progress</span><span id="reccie-tracker-progress-label"></span></div>
             <progress id="reccie-tracker-progress" max="1" value="0" aria-label="Assigned tracker rows marked Yes"></progress>
         </div>
+        <div id="reccie-team-breakdown" class="reccie-team-breakdown" hidden></div>
         <div class="reccie-progress-context"><p id="reccie-progress-asof"></p><p id="reccie-progress-remaining"></p></div>
     </section>
     </div>
@@ -61,6 +62,7 @@
     <div class="reccies-settings-card"><details id="source-details" open>
         <summary id="source-summary"><span>Reccie tracking settings</span><span id="report-loaded-badge" class="report-loaded-badge" hidden><span aria-hidden="true">✓</span> <span id="report-loaded-text">Report loaded</span></span></summary>
         <div class="reccies-progress-setting automation-card"><label for="show-progress-bars"><input id="show-progress-bars" type="checkbox" checked> Show progress bars above the tracker</label></div>
+        <div class="reccies-progress-setting automation-card"><label for="show-team-workload"><input id="show-team-workload" type="checkbox"> Show team workload summary</label><p class="hint">Off by default. Shows remaining No counts and progress across all people or groups.</p></div>
         <div id="sheet-connection">
         <p id="first-use-guide" class="hint">Choose the report month, read your Reccie report tab or import its CSV, then choose your assignment and name. Select Verify Reccie Status to check your rows in Prisma.</p>
         <label for="sheet-url">Google Sheet tab URL</label>
@@ -197,6 +199,8 @@
         <button id="multi-select-clear" type="button" class="multi-select-clear">Clear</button>
     </div>
     <div class="multi-select-bar-actions">
+        <button type="button" class="multi-select-preset" data-preset="Waiting on Supplier Spend">Waiting on Spend</button>
+        <button type="button" class="multi-select-preset" data-preset="Delivery Stats Issue/Query">Delivery Query</button>
         <button id="multi-select-note" type="button">Note</button>
         <button id="multi-select-mark" type="button" class="primary"></button>
     </div>

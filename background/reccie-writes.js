@@ -190,7 +190,8 @@ async function runTrackerWrite(request,{queueWrite,assertActive,automatic=false,
         });
         const clearComments=request.clearComments===true;
         const assignToMe=request.assignToMe===true&&(!automatic||cover?.assign===true);
-        const payload={requestId:request.requestId,mode,month,rows,...(assignToMe?{assignToMe:true}:{}),cause:'verified',...(clearComments?{clearComments:true}:{})};
+        const cause=!automatic&&request.cause==='manual'?'manual':'verified';
+        const payload={requestId:request.requestId,mode,month,rows,...(assignToMe?{assignToMe:true}:{}),cause,...(clearComments?{clearComments:true}:{})};
         await chrome.storage.local.set({[receiptKey(mode,month)]:{requestId:request.requestId,mode,month}});
         let result=await api('autoCommit',payload,automatic?beforeCommit:undefined,timings);
         if(typeof result.manualEnabled==='boolean'&&typeof result.email==='string'&&!result.requestId&&!result.results){

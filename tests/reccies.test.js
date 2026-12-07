@@ -591,4 +591,14 @@ describe('Reccies background reads', () => {
             expect(res.tracker.rows[0].reccied).toBe('Yes');
         }finally{chrome.permissions=origPermissions;chrome.storage.session.get=origSession;}
     });
+    test('refresh with skipIfUnchanged preserves existing importedAt and revision without storage write',async()=>{
+        const sheetUrl='https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495';
+        fetchMock.mockImplementation(async()=>({ok:true,headers:{get:()=> 'text/csv'},text:async()=>csv}));
+        const first=await call(handleReccies,sender,{operation:'refresh',url:sheetUrl,month:'2026-09'});
+        chrome.storage.local.set.mockClear();
+        const second=await call(handleReccies,sender,{operation:'refresh',url:sheetUrl,month:'2026-09',preserveChecks:true,skipIfUnchanged:true});
+        expect(second.tracker.revision).toBe(first.tracker.revision);
+        expect(second.readTiming.unchanged).toBe(true);
+        expect(chrome.storage.local.set).not.toHaveBeenCalled();
+    });
 });

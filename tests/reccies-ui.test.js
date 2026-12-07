@@ -1879,3 +1879,90 @@ test('pinned bottom auto-save banner shows saving, stays pinned on complete unti
   expect(banner.hidden).toBe(true);
  }finally{dom.window.close();}
 });
+
+test('instant verified Mark Yes closes dialog immediately and drives the pinned bottom banner',async()=>{
+ const liveSource={type:'google',url:'https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495'};
+ const {dom,win,getData}=create({trackerStatus:'any'},liveSource,true);
+ try{
+  await flush();await flush();
+  const doc=win.document,tracker=getData().reccieTracker;
+  tracker.importedAt=new Date().toISOString();
+  tracker.checks={2:{state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL'}};
+  let finishSave;
+  win.chrome.runtime.sendMessage.mockImplementation(req=>{
+   if(req.operation==='autoCommitTrackerWrite')return new Promise(resolve=>{finishSave=resolve;});
+   return Promise.resolve({status:'success',tracker});
+  });
+  doc.querySelector('.tracker-mark-yes').click();await flush();await flush();
+  const confirmButton=[...doc.querySelectorAll('dialog.tracker-write-dialog button')].find(b=>b.textContent==='Confirm update');
+  confirmButton.click();await flush();
+  expect(doc.querySelector('dialog.tracker-write-dialog:not(.is-closing)')).toBeNull();
+  const banner=doc.getElementById('reccies-auto-banner');
+  expect(banner.hidden).toBe(false);
+  expect(banner.classList.contains('is-saving')).toBe(true);
+  finishSave({status:'success',write:{requestId:'id1',state:'complete',results:[{dNumber:'D03120200',state:'updated',after:'Yes',confirmed:true}]}});await flush();
+  expect(banner.classList.contains('is-complete')).toBe(true);
+  expect(banner.textContent).toContain('Saved 1 D number to Yes');
+ }finally{dom.window.close();}
+});
+
+test('multi-select quick note presets open guarded edit preview with appended phrase',async()=>{
+ const liveSource={type:'google',url:'https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495'};
+ const {dom,win,getData}=create({trackerStatus:'any'},liveSource,true);
+ try{
+  await flush();await flush();
+  const doc=win.document,tracker=getData().reccieTracker;
+  win.chrome.runtime.sendMessage.mockImplementation(async req=>{
+   if(req.operation==='previewTrackerEdit')return {status:'success',write:{requestId:'01234567-89ab-cdef-0123-456789abcdef',kind:'edit',results:[{dNumber:'D03120200',state:'eligible',before:'No',after:'No',commentsAfter:'Waiting on Supplier Spend'}]}};
+   return {status:'success',tracker};
+  });
+  doc.getElementById('toggle-multi-select').click();
+  doc.querySelector('.multi-select-checkbox').click();
+  doc.querySelector('[data-preset="Waiting on Supplier Spend"]').click();await flush();await flush();
+  expect(win.chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+   operation:'previewTrackerEdit',
+   edits:[{sourceRow:2,reccied:'No',comments:'Waiting on Supplier Spend'}]
+  }));
+  expect(doc.querySelector('dialog.tracker-write-dialog')).not.toBeNull();
+ }finally{dom.window.close();}
+});
+
+test('team workload summary defaults off, swaps Team progress vs Tracker progress on open/minimise, and filters by click',async()=>{
+ const {dom,win,getData}=create({person:'Harry',assignment:'group',trackerStatus:'any'},undefined,true);
+ try{
+  const tracker=getData().reccieTracker;
+  tracker.rows=[
+   {...base,sourceRow:2,group:"Jett's Group",ops:'Jett',reccied:'No'},
+   {...base,sourceRow:3,dNumber:'D03120201',group:"Jett's Group",ops:'Jett',reccied:'No'},
+   {...base,sourceRow:4,dNumber:'D03120202',group:"Jett's Group",ops:'Jett',reccied:'Yes'},
+   {...base,sourceRow:5,dNumber:'D03120203',group:"Sarah's Group",ops:'Sarah',reccied:'No'},
+   {...base,sourceRow:6,dNumber:'D03120204',group:"Harry's Group",ops:'Harry',reccied:'Yes'},
+   {...base,sourceRow:7,dNumber:'D03120205',group:"Alex's Group",ops:'Alex',reccied:'No'},
+   {...base,sourceRow:8,dNumber:'D03120206',group:"Alex's Group",ops:'Alex',reccied:'No'},
+   {...base,sourceRow:9,dNumber:'D03120207',group:"Alex's Group",ops:'Alex',reccied:'No'}
+  ];
+  await flush();await flush();
+  const doc=win.document;
+  const toggle=doc.getElementById('show-team-workload');
+  expect(toggle.checked).toBe(false);
+  expect(doc.getElementById('reccie-team-breakdown').hidden).toBe(true);
+  expect(doc.getElementById('reccie-tracker-progress-title').textContent).toBe('Tracker progress');
+
+  doc.getElementById('person').value="Jett's Group";
+  doc.getElementById('person').dispatchEvent(new win.Event('change'));
+  toggle.checked=true;toggle.dispatchEvent(new win.Event('change'));await flush();
+  expect(getData().reccieTeamWorkloadEnabled).toBe(true);
+  const breakdown=doc.getElementById('reccie-team-breakdown');
+  expect(breakdown.hidden).toBe(false);
+  expect(doc.getElementById('reccie-tracker-progress-title').textContent).toBe('Team progress');
+  expect(doc.getElementById('reccie-tracker-progress-label').textContent).toContain('2 / 8 marked Yes');
+  expect(breakdown.querySelectorAll('.reccie-team-row')).toHaveLength(3);
+  breakdown.querySelector('.reccie-team-expand').click();
+  expect(breakdown.querySelectorAll('.reccie-team-row')).toHaveLength(4);
+  breakdown.querySelector('.reccie-team-row').click();
+  expect(doc.getElementById('person').value).toBe("Alex's Group");
+  breakdown.querySelector('.reccie-team-toggle').click();
+  expect(doc.getElementById('reccie-tracker-progress-title').textContent).toBe('Tracker progress');
+  expect(doc.getElementById('reccie-tracker-progress-label').textContent).toContain('0 / 3 marked Yes');
+ }finally{dom.window.close();}
+});

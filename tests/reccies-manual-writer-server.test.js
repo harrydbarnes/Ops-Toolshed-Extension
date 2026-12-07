@@ -359,15 +359,18 @@ describe('autoCommit and shared verification cache',()=>{
   expect(t.post({operation:'autoCommit',requestId:id,mode:'main',month:'2026-09',cause:'verified',rows:[{dNumber:'D03120200',campaignId:'CP3G9KS'}]}).results).toEqual(result.results);
   expect(t.write).toHaveBeenCalledTimes(1);
  });
- test('autoCommit supports cover assignment and comment clearing in one call and rejects non-verified cause',()=>{
+ test('autoCommit supports cover assignment, manual confirmation, and comment clearing in one call while rejecting unknown cause',()=>{
   const t=setup({sortAtWrite:true}),id='88888888-89ab-cdef-0123-456789abcdef';
   t.props.set('REQUIRE_PER_USER_user@example.com','true');
   t.props.set('OPS_NAME_user@example.com','Jett');
   t.data[0].push('Ops Assigned','Group');t.data[1].push('Harry','Harry');t.data[2].push('Other','Other');
-  expect(t.post({operation:'autoCommit',requestId:id,mode:'main',month:'2026-09',cause:'manual',rows:[{dNumber:'D03120200',campaignId:'CP3G9KS'}]}).error).toBe('INVALID_REQUEST');
+  expect(t.post({operation:'autoCommit',requestId:id,mode:'main',month:'2026-09',cause:'unknown',rows:[{dNumber:'D03120200',campaignId:'CP3G9KS'}]}).error).toBe('INVALID_REQUEST');
   const res=t.post({operation:'autoCommit',requestId:id,mode:'main',month:'2026-09',cause:'verified',requirePerUser:true,assignToMe:true,clearComments:true,rows:[{dNumber:'D03120200',campaignId:'CP3G9KS'}]});
   expect(res.results[0]).toMatchObject({confirmed:true,state:'updated',opsAfter:'Jett'});
   expect(t.data.find(r=>r[0]==='D03120200').slice(3)).toEqual(['Yes','','Jett','Harry']);
+  const m=setup();
+  const manualRes=m.post({operation:'autoCommit',requestId:'99999999-89ab-cdef-0123-456789abcdef',mode:'main',month:'2026-09',cause:'manual',rows:[{dNumber:'D03120200',campaignId:'CP3G9KS'}]});
+  expect(manualRes.results[0]).toMatchObject({confirmed:true,state:'updated',after:'Yes'});
  });
  test('getSharedChecks and putSharedChecks store and return validated compact campaign records without holding sheet locks',()=>{
   const t=setup({busy:true});

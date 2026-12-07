@@ -482,7 +482,7 @@ function commitEdit_(input,actor,record,book) {
 }
 function autoCommit_(input,actor){
   if(!validId_(input.requestId))throw Error('INVALID_REQUEST_ID');
-  if(input.cause!=='verified')throw Error('INVALID_REQUEST');
+  if(!['verified','manual'].includes(input.cause))throw Error('INVALID_REQUEST');
   var book=auditBook_(),requests=book.getSheetByName('Requests'),existing=requestRow_(requests,input.requestId,actor);
   if(existing)return receipt_(input.requestId,actor,true);
   var rows=validate_(input),clearing=input.clearComments===true,cover=input.assignToMe===true;
@@ -512,9 +512,10 @@ function autoCommit_(input,actor){
   });
   journal_(changes,eligible.map(function(index){
     var r=results[index];
+    var detail=input.cause==='verified'?'Client verified Prisma statuses':'Manual confirmation';
     return isEdit
-      ?[stamp,input.requestId,actor,input.mode,input.month,r.dNumber,r.campaignId,JSON.stringify({reccied:r.before,comments:r.commentsBefore,ops:r.opsBefore}),JSON.stringify({reccied:'Yes',comments:r.commentsAfter,ops:r.opsAfter}),'intent','Client verified Prisma statuses']
-      :[stamp,input.requestId,actor,input.mode,input.month,r.dNumber,r.campaignId,r.before,'Yes','intent','Client verified Prisma statuses'];
+      ?[stamp,input.requestId,actor,input.mode,input.month,r.dNumber,r.campaignId,JSON.stringify({reccied:r.before,comments:r.commentsBefore,ops:r.opsBefore}),JSON.stringify({reccied:'Yes',comments:r.commentsAfter,ops:r.opsAfter}),'intent',detail]
+      :[stamp,input.requestId,actor,input.mode,input.month,r.dNumber,r.campaignId,r.before,'Yes','intent',detail];
   }));
   var writeError=false;
   try{
