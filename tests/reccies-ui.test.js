@@ -1928,7 +1928,7 @@ test('multi-select quick note presets open guarded edit preview with appended ph
 });
 
 test('team workload summary defaults off, swaps Team progress vs Tracker progress on open/minimise, and filters by click',async()=>{
- const {dom,win,getData}=create({person:'Harry',assignment:'group',trackerStatus:'any'},undefined,true);
+ const {dom,win,getData}=create({person:'Harry',assignment:'group',trackerStatus:'any'},undefined,true,'2026-10-08T12:00:00');
  try{
   const tracker=getData().reccieTracker;
   tracker.rows=[
@@ -1956,12 +1956,17 @@ test('team workload summary defaults off, swaps Team progress vs Tracker progres
   expect(breakdown.hidden).toBe(false);
   expect(doc.getElementById('reccie-tracker-progress-title').textContent).toBe('Team progress');
   expect(doc.getElementById('reccie-tracker-progress-label').textContent).toContain('2 / 8 marked Yes');
+  expect(doc.getElementById('reccie-progress-remaining').textContent).toBe('');
+  expect(breakdown.querySelector('.reccie-team-head-meta').textContent).toContain('6 left across 4 groups');
   expect(breakdown.querySelectorAll('.reccie-team-row')).toHaveLength(3);
   breakdown.querySelector('.reccie-team-expand').click();
   expect(breakdown.querySelectorAll('.reccie-team-row')).toHaveLength(4);
-  breakdown.querySelector('.reccie-team-row').click();
+  const firstRow=breakdown.querySelector('.reccie-team-row');
+  expect(firstRow.querySelector('.reccie-team-bar > span').classList.contains('is-behind')).toBe(true);
+  expect(firstRow.querySelector('.reccie-team-pct').textContent).toBe('0%');
+  firstRow.click();
   expect(doc.getElementById('person').value).toBe("Alex's Group");
-  breakdown.querySelector('.reccie-team-toggle').click();
+  breakdown.querySelector('.reccie-team-head').click();
   expect(doc.getElementById('reccie-tracker-progress-title').textContent).toBe('Tracker progress');
   expect(doc.getElementById('reccie-tracker-progress-label').textContent).toContain('0 / 3 marked Yes');
  }finally{dom.window.close();}

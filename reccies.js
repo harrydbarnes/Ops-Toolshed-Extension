@@ -466,9 +466,9 @@
         }
         return Math.min(5, elapsed);
     }
-    function renderTeamBreakdown() {
+    function renderTeamBreakdown(elapsedPct) {
         const container = $('reccie-team-breakdown');
-        if (!container) return { showingTeamTotal: false };
+        if (!container) return { visible: false, showingTeamTotal: false };
         const enabled = Boolean($('show-team-workload')?.checked);
         const role = $('assignment').value;
         const selected = $('person').value;
@@ -476,7 +476,7 @@
             container.hidden = true;
             container.classList.remove('is-minimised');
             container.replaceChildren();
-            return { showingTeamTotal: false };
+            return { visible: false, showingTeamTotal: false };
         }
         const groupsMap = new Map();
         for (const row of tracker.rows) {
@@ -500,7 +500,7 @@
             container.hidden = true;
             container.classList.remove('is-minimised');
             container.replaceChildren();
-            return { showingTeamTotal: false };
+            return { visible: false, showingTeamTotal: false };
         }
         const teamYes = groups.reduce((s, g) => s + g.yes, 0);
         const teamTotal = groups.reduce((s, g) => s + g.total, 0);
@@ -508,12 +508,15 @@
         const unitLabel = role === 'group' ? 'groups' : 'people';
 
         container.hidden = false;
-        let head = container.querySelector(':scope > .reccie-team-head');
+        let head = container.querySelector(':scope > button.reccie-team-head');
         let body = container.querySelector(':scope > .reccie-team-body');
         let bodyInner = body?.querySelector(':scope > .reccie-team-body-inner');
         if (!head || !body || !bodyInner) {
-            head = document.createElement('div');
+            head = document.createElement('button');
+            head.type = 'button';
             head.className = 'reccie-team-head';
+            head.setAttribute('aria-label', 'Toggle team breakdown');
+            head.addEventListener('click', () => { teamBreakdownMinimised = !teamBreakdownMinimised; renderProgressBars(); });
             body = document.createElement('div');
             body.className = 'reccie-team-body';
             bodyInner = document.createElement('div');
@@ -527,15 +530,26 @@
         strong.textContent = 'Team breakdown ';
         const meta = document.createElement('span');
         meta.className = 'reccie-team-head-meta';
-        meta.textContent = `· ${teamNo} No across ${groups.length} ${groups.length === 1 ? (role === 'group' ? 'group' : 'person') : unitLabel}`;
+        meta.textContent = `· ${teamNo} left across ${groups.length} ${groups.length === 1 ? (role === 'group' ? 'group' : 'person') : unitLabel}`;
         titleWrap.append(strong, meta);
-        const toggleBtn = document.createElement('button');
-        toggleBtn.type = 'button';
-        toggleBtn.className = 'reccie-team-toggle';
-        toggleBtn.textContent = teamBreakdownMinimised ? 'Show' : 'Minimise';
-        toggleBtn.setAttribute('aria-expanded', String(!teamBreakdownMinimised));
-        toggleBtn.addEventListener('click', () => { teamBreakdownMinimised = !teamBreakdownMinimised; renderProgressBars(); });
-        head.replaceChildren(titleWrap, toggleBtn);
+        const chevron = document.createElement('span');
+        chevron.className = 'reccie-team-chevron';
+        chevron.setAttribute('aria-hidden', 'true');
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('width', '14');
+        svg.setAttribute('height', '14');
+        svg.setAttribute('viewBox', '0 0 14 14');
+        svg.setAttribute('fill', 'none');
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', 'M3.5 5.25L7 8.75L10.5 5.25');
+        path.setAttribute('stroke', 'currentColor');
+        path.setAttribute('stroke-width', '1.7');
+        path.setAttribute('stroke-linecap', 'round');
+        path.setAttribute('stroke-linejoin', 'round');
+        svg.append(path);
+        chevron.append(svg);
+        head.setAttribute('aria-expanded', String(!teamBreakdownMinimised));
+        head.replaceChildren(titleWrap, chevron);
 
         let visible = teamBreakdownExpanded ? groups : groups.slice(0, 3);
         const selectedKey = selected?.toLocaleLowerCase();
@@ -547,6 +561,15 @@
         rowsWrap.className = 'reccie-team-rows';
         visible.forEach(item => {
             const pct = item.total ? Math.round((item.yes / item.total) * 100) : 0;
+            const gap = elapsedPct - pct;
+            const paceClass = elapsedPct < 20 ? 'is-slate' : gap > 10 ? 'is-behind' : gap > 0 ? 'is-slate' : 'is-ahead';
+            const paceTip = elapsedPct < 20
+                ? `${pct}% marked Yes (${item.yes} of ${item.total})`
+                : gap > 0
+                    ? `${gap} ${gap === 1 ? 'point' : 'points'} behind pace (${pct}% vs ${elapsedPct}% elapsed)`
+                    : gap === 0
+                        ? `On pace (${pct}% vs ${elapsedPct}% elapsed)`
+                        : `${Math.abs(gap)} ${Math.abs(gap) === 1 ? 'point' : 'points'} ahead of pace (${pct}% vs ${elapsedPct}% elapsed)`;
             const active = Boolean(selected && selected !== '__all__' && item.name.toLocaleLowerCase() === selectedKey);
             const btn = document.createElement('button');
             btn.type = 'button';
@@ -554,14 +577,20 @@
             btn.disabled = teamBreakdownMinimised;
             const top = document.createElement('div');
             top.className = 'reccie-team-row-top';
+            const lead = document.createElement('span');
+            lead.className = 'reccie-team-lead';
             const nameSpan = document.createElement('span');
             nameSpan.className = 'reccie-team-name';
-            nameSpan.append(document.createTextNode(item.name));
+            nameSpan.textContent = item.name;
+            const fraction = document.createElement('span');
+            fraction.className = 'reccie-team-fraction';
+            fraction.textContent = `${item.yes}/${item.total}`;
+            lead.append(nameSpan, fraction);
             if (active) {
                 const pill = document.createElement('span');
                 pill.className = 'reccie-team-viewing';
                 pill.textContent = 'Viewing';
-                nameSpan.append(' ', pill);
+                lead.append(pill);
             }
             const stats = document.createElement('span');
             stats.className = 'reccie-team-stats';
@@ -569,18 +598,26 @@
                 const readyPill = document.createElement('span');
                 readyPill.className = 'reccie-team-ready';
                 readyPill.textContent = `${item.ready} ready`;
-                stats.append(readyPill, ' ');
+                stats.append(readyPill);
             }
-            const noStrong = document.createElement('strong');
-            noStrong.textContent = `${item.no} No`;
-            stats.append(noStrong, ` · ${item.yes}/${item.total}`);
-            top.append(nameSpan, stats);
+            const leftStrong = document.createElement('strong');
+            leftStrong.textContent = `${item.no} left`;
+            stats.append(leftStrong);
+            top.append(lead, stats);
+            const barRow = document.createElement('div');
+            barRow.className = 'reccie-team-bar-row';
             const bar = document.createElement('div');
             bar.className = 'reccie-team-bar';
             const fill = document.createElement('span');
+            fill.className = paceClass;
             fill.style.width = `${pct}%`;
             bar.append(fill);
-            btn.append(top, bar);
+            const pctSpan = document.createElement('span');
+            pctSpan.className = 'reccie-team-pct';
+            pctSpan.textContent = `${pct}%`;
+            barRow.append(bar, pctSpan);
+            btn.append(top, barRow);
+            attachStatusTooltip(btn, paceTip);
             btn.addEventListener('click', () => {
                 const personSelect = $('person');
                 if (active) personSelect.value = '__all__';
@@ -604,7 +641,7 @@
         bodyInner.replaceChildren(...innerNodes);
         body.setAttribute('aria-hidden', String(teamBreakdownMinimised));
         container.classList.toggle('is-minimised', teamBreakdownMinimised);
-        return teamBreakdownMinimised ? { showingTeamTotal: false } : { showingTeamTotal: true, yes: teamYes, total: teamTotal };
+        return teamBreakdownMinimised ? { visible: true, showingTeamTotal: false } : { visible: true, showingTeamTotal: true, yes: teamYes, total: teamTotal };
     }
     function renderProgressBars() {
         const panel = $('reccie-progress');
@@ -612,14 +649,15 @@
         panel.hidden = !visible;
         if (!visible) return;
 
-        const breakdown = renderTeamBreakdown();
+        const elapsed = elapsedWorkingDays($('report-month').value);
+        const elapsedPct = Math.round(elapsed / 5 * 100);
+        const breakdown = renderTeamBreakdown(elapsedPct);
         const assigned = myRows();
         const marked = breakdown.showingTeamTotal ? breakdown.yes : assigned.filter(row => row.reccied.toLowerCase() === 'yes').length;
         const totalCount = breakdown.showingTeamTotal ? breakdown.total : assigned.length;
-        const elapsed = elapsedWorkingDays($('report-month').value);
         const percent = totalCount ? Math.round(marked / totalCount * 100) : 0;
         $('reccie-time-progress').value = elapsed;
-        $('reccie-time-progress-label').textContent = `${elapsed.toFixed(1).replace(/\.0$/, '')} / 5 working days · ${Math.round(elapsed/5*100)}%`;
+        $('reccie-time-progress-label').textContent = `${elapsed.toFixed(1).replace(/\.0$/, '')} / 5 working days · ${elapsedPct}%`;
         $('reccie-time-progress').setAttribute('aria-valuetext', `${elapsed.toFixed(1).replace(/\.0$/, '')} of 5 working days elapsed`);
         const progressMode = breakdown.showingTeamTotal ? 'team' : 'tracker';
         const modeChanged = Boolean(lastTrackerProgressMode && lastTrackerProgressMode !== progressMode);
@@ -639,7 +677,7 @@
         trackerProgress.value = marked;
         trackerProgress.setAttribute('aria-valuetext', totalCount ? `${marked} of ${totalCount} rows marked Yes` : 'No assigned rows');
         $('reccie-tracker-progress-label').textContent = totalCount ? `${marked} / ${totalCount} marked Yes · ${percent}%` : 'No assigned rows';
-        $('reccie-progress-remaining').textContent = `${(totalCount - marked).toLocaleString()} remaining`;
+        $('reccie-progress-remaining').textContent = breakdown.visible ? '' : `${(totalCount - marked).toLocaleString()} remaining`;
     }
     function mismatchWarning(rows, grouped = false) {
         const mismatches = rows.filter(row => trackerMismatch(row, tracker.checks?.[row.sourceRow]));
