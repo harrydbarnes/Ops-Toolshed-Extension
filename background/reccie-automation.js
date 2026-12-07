@@ -7,10 +7,16 @@ export function assigned(row,prefs){const role=prefs?.assignment==='any'?'ops':p
 // All is a display filter. Only a verified writer can supply the missing assignment.
 export async function verifiedCoverAccount(){
     if(!globalThis.opsReccieWriterMode?.perUser)return null;
-    const session=await chrome.storage.session.get('recciePerUserWriterIdentity');
-    const confirmed=await chrome.storage.local.get('reccieConfirmedWriterIdentity');
-    const email=session.recciePerUserWriterIdentity;
-    return email&&email===confirmed.reccieConfirmedWriterIdentity?email:null;
+    const confirmed=(await chrome.storage.local.get('reccieConfirmedWriterIdentity')).reccieConfirmedWriterIdentity;
+    if(!confirmed)return null;
+    let email=(await chrome.storage.session.get('recciePerUserWriterIdentity')).recciePerUserWriterIdentity;
+    if(!email){
+        try{
+            await dispatchTrackerWrite({operation:'trackerWriteConnection',mode:'main',passive:true},{queueWrite:fn=>fn(),assertActive:()=>{}});
+            email=(await chrome.storage.session.get('recciePerUserWriterIdentity')).recciePerUserWriterIdentity;
+        }catch{}
+    }
+    return email&&email===confirmed?email:null;
 }
 export async function assignmentPrefs(prefs,tracker){
     if(prefs?.person!=='__all__'||!globalThis.opsReccieWriterMode?.perUser)return prefs;

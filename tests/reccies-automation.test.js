@@ -126,4 +126,16 @@ describe('automatic tracker updates',()=>{
         const result=await run();expect(result.lastAutoUpdate.pending).toBe(1);expect(dispatchTrackerWrite.mock.calls.map(([r])=>r.operation)).toEqual(['autoCommitTrackerWrite','trackerWriteStatus']);
     });
     test('assignment matching requires a selected person and supported role',()=>{expect(assigned({ops:'Harry'},{person:'harry',assignment:'any'})).toBe(true);expect(assigned({ops:'Harry'},{assignment:'ops'})).toBe(false);expect(assigned({ops:'Harry'},{person:'__all__',assignment:'ops'})).toBe(false);});
+    test('verifiedCoverAccount restores missing session identity via passive connection check',async()=>{
+        const {verifiedCoverAccount}=require('../background/reccie-automation');
+        chrome.storage.local.get=jest.fn(async()=>({reccieConfirmedWriterIdentity:'harry@example.com'}));
+        let sessionEmail=null;
+        chrome.storage.session.get=jest.fn(async()=>({recciePerUserWriterIdentity:sessionEmail}));
+        dispatchTrackerWrite.mockImplementationOnce(async req=>{
+            if(req.operation==='trackerWriteConnection'&&req.passive){sessionEmail='harry@example.com';}
+            return {connection:{email:'harry@example.com'}};
+        });
+        await expect(verifiedCoverAccount()).resolves.toBe('harry@example.com');
+        expect(dispatchTrackerWrite).toHaveBeenCalledWith(expect.objectContaining({operation:'trackerWriteConnection',passive:true}),expect.any(Object));
+    });
 });

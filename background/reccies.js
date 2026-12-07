@@ -751,11 +751,10 @@ export async function handlePassiveActualise(request, sender, sendResponse) {
         if (compact.length || Number(request.total) === 0) {
             putSharedChecks?.([{ campaignId, month, checkedAt, records: compact }])?.catch?.(() => {});
         }
-        if (readyJob) {
+        if (readyJob && !checking) {
             await chrome.alarms?.clear?.(RECCIE_ALARM + `${campaignId}:${month}`);
-            if (!checking) {
-                checking = true;
-                try {
+            checking = true;
+            try {
                     const automation = (await chrome.storage.local.get('reccieAutomation')).reccieAutomation || {};
                     const cover = readyJob.cover && automation.autoCover && automation.autoMark && readyJob.cover.email === await verifiedCoverAccount() ? readyJob.cover : null;
                     const placementSet = new Set(readyJob.placementIds);
@@ -791,7 +790,6 @@ export async function handlePassiveActualise(request, sender, sendResponse) {
                         } });
                     }
                 } finally { checking = false; }
-            }
         }
         sendResponse({ status: 'success', updated: updatedCount });
     } catch (error) {
