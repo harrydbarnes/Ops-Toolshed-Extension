@@ -1055,6 +1055,7 @@
         checkbox.dispatchEvent(new Event('change'));
     });
     if ($('tracker-mode-badge')) attachStatusTooltip($('tracker-mode-badge'), 'Click to toggle Automatic Updates (automatically marks Yes in Google Sheet upon verification).');
+    if ($('open-activity-log')) attachStatusTooltip($('open-activity-log'), 'Auto-save activity log');
     $('assignment').addEventListener('change', () => { people(); limit = 40; render(); savePreferences().catch(error => message(error.message, true)); });
     ['person','show-by','tracker-status'].forEach(id => $(id).addEventListener('change', () => { limit = 40; render(); savePreferences().catch(error => message(error.message, true)); }));
     $('search').addEventListener('input', () => { limit = 40; render(); savePreferences().catch(error => message(error.message, true)); });
