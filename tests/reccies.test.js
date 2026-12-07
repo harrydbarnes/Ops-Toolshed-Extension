@@ -573,4 +573,22 @@ describe('Reccies background reads', () => {
             expect(directRun.tracker.checks[2].sharedCacheHit).toBeUndefined();
         }finally{chrome.runtime.sendMessage=origSend;chrome.storage.session.get=origSession;}
     });
+    test('handleReccies routes manual autoCommitTrackerWrite instead of throwing Unknown Reccies action',async()=>{
+        const sheetUrl='https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495';
+        const requestId='01234567-89ab-cdef-0123-456789abcdef';
+        const origPermissions=chrome.permissions,origSession=chrome.storage.session.get;
+        chrome.permissions={contains:jest.fn(async()=>true)};
+        chrome.storage.session.get=jest.fn(async()=>({recciePerUserWriterIdentity:'harry@example.com'}));
+        fetchMock.mockImplementation(async url=>{
+            if(String(url).startsWith('https://docs.google.com/'))return {ok:true,headers:{get:()=> 'text/csv'},text:async()=>csv};
+            return {ok:true,url:'https://script.googleusercontent.com/echo',headers:{get:()=> 'application/json'},json:async()=>({ok:true,service:'ops-toolshed-reccies-writer',protocol:1,requestId,mode:'main',month:'2026-09',state:'complete',kind:'status',results:[{dNumber:'D03120200',campaignId:'CP3G9KS',month:'2026-09',state:'updated',after:'Yes',confirmed:true}]})};
+        });
+        try{
+            await call(handleReccies,sender,{operation:'refresh',url:sheetUrl,month:'2026-09'});
+            const res=await call(handleReccies,sender,{operation:'autoCommitTrackerWrite',requestId,mode:'main',month:'2026-09',revision:state.reccieTracker.revision,rowIds:[2]});
+            expect(res.status).toBe('success');
+            expect(res.write.state).toBe('complete');
+            expect(res.tracker.rows[0].reccied).toBe('Yes');
+        }finally{chrome.permissions=origPermissions;chrome.storage.session.get=origSession;}
+    });
 });

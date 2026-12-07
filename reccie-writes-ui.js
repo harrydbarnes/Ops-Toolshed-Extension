@@ -318,7 +318,7 @@
                         showStatus('Google is taking longer than expected. Checking the save receipt',true);
                         work(false);await checkResult();
                     }else if(error.code==='BUSY_TRY_AGAIN'||/preview expired/i.test(error.message)){latest=null;recover.hidden=true;check.hidden=true;showStatus(`${error.message} Use Refresh preview when ready.`);refresh.hidden=false;}
-                    else if(accessErrors.has(error.code)){latest=null;recover.hidden=true;check.hidden=true;showStatus(error.message);}
+                    else if(accessErrors.has(error.code)||/^Unknown Reccies action/i.test(error.message)){latest=null;recover.hidden=true;check.hidden=true;showStatus(error.message);}
                     else {check.hidden=false;showStatus(`${error.message} Checking the save result automatically.`,true);scheduleCheck();}
                 }
                 finally{preview=null;work(false);}

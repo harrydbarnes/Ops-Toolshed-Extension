@@ -577,7 +577,7 @@ describe('Reccies sidebar',()=>{
             expect(doc.getElementById('reccie-tracker-progress-label').textContent).toContain('2 / 2 marked Yes');
         }finally{dom.window.close();}
     });
-    test('verification skips Google Sheet refresh when the cached report was synced recently',async()=>{
+    test('verification skips Google Sheet refresh when the cached report was synced recently and refreshes after 15s',async()=>{
         const {dom,win,getData}=create({},liveSource);
         try{
             await flush();
@@ -585,6 +585,10 @@ describe('Reccies sidebar',()=>{
             win.document.getElementById('check-rows').click();await flush();await flush();
             expect(win.chrome.runtime.sendMessage.mock.calls.some(([r])=>r.operation==='refresh')).toBe(false);
             expect(win.chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({operation:'check',rowIds:[2]}));
+            win.chrome.runtime.sendMessage.mockClear();
+            getData().reccieTracker.importedAt=new Date(Date.now()-20000).toISOString();
+            win.document.getElementById('check-rows').click();await flush();await flush();
+            expect(win.chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({operation:'refresh',url:liveSource.url,month:'2026-09',preserveChecks:true}));
         }finally{dom.window.close();}
     });
     test('status options and chips display helpful tooltips on hover and clean up on Escape',async()=>{

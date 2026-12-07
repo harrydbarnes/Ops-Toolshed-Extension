@@ -1,7 +1,7 @@
 (function() {
     'use strict';
     const core = window.reccieCore, $ = id => document.getElementById(id);
-    const SHEET_AUTO_SYNC_STALE_MS = 5 * 60 * 1000;
+    const SHEET_AUTO_SYNC_STALE_MS = 15 * 1000;
     const FRESH_READY_MS = 10 * 60 * 1000;
     let tracker = null, busy = false, verifying = false, cancelRequested = false, limit = 40, latestTiming = null, mode = 'main', mainMonth = '';
     let openingCampaigns = false, hasFreshReadySkipped = false;

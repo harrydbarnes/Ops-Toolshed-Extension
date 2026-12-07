@@ -541,7 +541,7 @@ export async function handleReccies(request, sender, sendResponse) {
     try {
         if (!ownPage(sender)) throw new Error('Tracker data is available only in Ops Toolshed.');
         await assertPrismaProfile();
-        if (['previewTrackerWrite','previewTrackerEdit','commitTrackerWrite','trackerWriteStatus','trackerWriteConnection','activatePerUserWriter'].includes(request.operation)) {
+        if (['previewTrackerWrite','previewTrackerEdit','commitTrackerWrite','autoCommitTrackerWrite','trackerWriteStatus','trackerWriteConnection','activatePerUserWriter'].includes(request.operation)) {
             const result = await dispatchTrackerWrite(request,{queueWrite,assertActive});
             sendResponse({status:'success',...result});
             return;
