@@ -211,7 +211,7 @@
     function refreshLayout() { tracks.forEach((_, track) => updateSegments(track)); updateFilters(); }
     function apply(value) {
         root.dataset.recciesUi = value === false ? 'v1' : 'v2';
-        const openCampaigns = $('open-all-campaigns'), multiSelect = $('multi-select-controls');
+        const openCampaigns = $('open-all-campaigns'), exportControls = $('export-controls'), multiSelect = $('multi-select-controls');
         const refresh = $('refresh-tracker');
         const asOf = $('reccie-results-asof');
         if (enabled()) {
@@ -222,13 +222,13 @@
                 if (assignmentFields.parentElement !== personCard) personCard.append(assignmentFields);
             }
             trackerMeta.append(asOf, refresh);
-            resultsMeta.append($('summary'), trackerMeta, openCampaigns, multiSelect);
+            resultsMeta.append($('summary'), trackerMeta, openCampaigns, exportControls, multiSelect);
         } else {
             filterBody.prepend(identity);
             if (assignmentFields && assignmentHome.parentNode) assignmentHome.after(assignmentFields);
             personCard.remove();
             const actions = $('reccie-results-actions');
-            actions.append(openCampaigns, multiSelect);
+            actions.append(openCampaigns, exportControls, multiSelect);
             summaryHome.after($('summary'));
             resultsMeta.after(asOf, refresh, actions);
             trackerMeta.remove();

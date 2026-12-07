@@ -164,6 +164,13 @@
     <button id="refresh-tracker" type="button" class="refresh-tracker-inline" hidden>Refresh</button>
     <div id="reccie-results-actions" class="reccie-results-actions">
         <button id="open-all-campaigns" type="button" class="reccie-result-action" hidden>Open Campaigns</button>
+        <div id="export-controls" class="export-controls" hidden>
+            <button id="export-list" type="button" class="reccie-result-action" aria-haspopup="menu" aria-expanded="false">Export</button>
+            <div id="export-menu" class="reccie-export-menu" role="menu" hidden>
+                <button id="export-copy-list" type="button" role="menuitem"><strong>Copy campaign list</strong><span>Campaign - D numbers</span></button>
+                <button id="export-excel-file" type="button" role="menuitem"><strong>Export spreadsheet (.csv)</strong><span>Opens in Excel</span></button>
+            </div>
+        </div>
         <div id="multi-select-controls" class="multi-select-controls" hidden>
             <button id="select-ready-rows" type="button" class="multi-select-ready" hidden>Select ready</button>
             <button id="toggle-multi-select" type="button" class="reccie-result-action" aria-pressed="false">Multi-select</button>
@@ -210,6 +217,6 @@
 <div id="reccies-toast" class="reccies-toast" role="status" aria-live="polite" hidden></div>
 <div id="reccies-auto-banner" class="reccies-auto-banner is-floating" role="button" tabindex="0" aria-live="polite" aria-expanded="false" hidden></div>
 <div id="reccies-activity-log" class="reccies-activity-log" role="dialog" aria-label="Auto-save activity log" hidden></div>
-<script src="extension-page-gate.js" data-scripts="build-info.js,reccie-writer-mode.js,search-highlight.js,reccie-core.js,reccie-status.js,reccies-ui.js,reccie-writes-ui.js,reccies.js"></script>
+<script src="extension-page-gate.js" data-scripts="features/confetti.js,build-info.js,reccie-writer-mode.js,search-highlight.js,reccie-core.js,reccie-status.js,reccies-ui.js,reccie-writes-ui.js,reccies.js"></script>
 </body>
 </html>

@@ -231,6 +231,7 @@ html[data-reccies-ui=v2] .reccies-results-meta :is(#summary,#reccie-results-asof
 html[data-reccies-ui=v2] .reccies-tracker-meta{display:inline-flex;align-items:center;flex-wrap:wrap;gap:2px 6px}
 html[data-reccies-ui=v2] .reccies-tracker-meta:not(:has(> :not([hidden]))){display:none}
 html[data-reccies-ui=v2] #open-all-campaigns{margin-left:auto}
+html[data-reccies-ui=v2] #open-all-campaigns[hidden]+.export-controls{margin-left:auto}
 html[data-reccies-ui=v2] .reccies-results-meta .reccie-result-action{padding-inline:4px;white-space:nowrap}
 html[data-reccies-ui=v2] .post-verify-banner{margin:0 0 10px}
 html[data-reccies-ui=v2] .post-verify-banner-inner{display:flex;align-items:center;justify-content:space-between;gap:10px;background:#eef8f2;border:1px solid #b9e1ca;border-radius:8px;padding:9px 12px}

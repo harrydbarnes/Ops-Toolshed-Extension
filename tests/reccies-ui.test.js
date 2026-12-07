@@ -2037,3 +2037,85 @@ test('clicking the auto-save pill opens the activity log, filters by D number, a
   expect(doc.querySelector('.reccie-team-done')?.classList.contains('is-celebrating')).toBe(false);
  }finally{dom.window.close();}
 });
+
+test('first-time Done breakdown launches confetti across panel once per month and person',async()=>{
+ const {dom,win,getData}=create({reccieRole:'ops',recciePerson:'Harry',reccieProgressBarsEnabled:true,reccieTeamWorkloadEnabled:false},undefined,true);
+ getData().reccieTracker.rows=[
+  {sourceRow:2,dNumber:'D03120200',campaignId:'CP3G9KS',campaignName:'Campaign',month:'2026-09',buyer:'Alex',ops:'Harry',group:'Direct',client:'Client',supplier:'Supplier',order:'O1',comments:'',reccied:'Yes',issue:''}
+ ];
+ try{
+  await flush();await flush();
+  const fireMock=jest.fn(async()=>({}));
+  win.confetti={create:jest.fn(()=>fireMock)};
+  getData().reccieTeamWorkloadEnabled=true;
+  const toggle=win.document.getElementById('show-team-workload');
+  toggle.checked=true;
+  toggle.dispatchEvent(new win.Event('change'));
+  await flush();
+  expect(win.confetti.create).toHaveBeenCalledTimes(1);
+  const [canvas,opts]=win.confetti.create.mock.calls[0];
+  expect(canvas.className).toBe('reccie-confetti-canvas');
+  expect(opts).toEqual({resize:true,useWorker:false});
+  expect(fireMock).toHaveBeenCalledTimes(3);
+  await flush();
+  expect(win.document.querySelector('.reccie-confetti-canvas')).toBeNull();
+  win.document.getElementById('show-by').dispatchEvent(new win.Event('change'));
+  await flush();
+  expect(win.confetti.create).toHaveBeenCalledTimes(1);
+ }finally{dom.window.close();}
+});
+
+test('export controls copy campaign list and export UTF-8 BOM CSV for shown rows',async()=>{
+ const {dom,win,getData}=create({reccieRole:'ops',recciePerson:'Harry'},undefined,true);
+ getData().reccieTracker.rows=[
+  {sourceRow:2,dNumber:'D03120200',campaignId:'CP3G9KS',campaignName:'Camp One',month:'2026-09',buyer:'Alex',ops:'Harry',group:'Direct',client:'Client A',supplier:'Supplier A',order:'O1',comments:'',reccied:'No',issue:''},
+  {sourceRow:3,dNumber:'D03120201',campaignId:'CP3G9KS',campaignName:'Camp One',month:'2026-09',buyer:'Alex',ops:'Harry',group:'Direct',client:'Client A',supplier:'Supplier A',order:'O2',comments:'',reccied:'No',issue:''},
+  {sourceRow:4,dNumber:'D03120202',campaignId:'CP9Z1AB',campaignName:'Camp Two',month:'2026-09',buyer:'Alex',ops:'Harry',group:'Direct',client:'Client B',supplier:'Supplier B',order:'O3',comments:'=1+1',reccied:'No',issue:''}
+ ];
+ try{
+  await flush();await flush();
+  const doc=win.document;
+  const exportControls=doc.getElementById('export-controls');
+  const exportBtn=doc.getElementById('export-list');
+  const exportMenu=doc.getElementById('export-menu');
+  expect(exportControls.hidden).toBe(false);
+  expect(exportControls.closest('.reccies-results-meta')).not.toBeNull();
+
+  const writeText=jest.fn(async()=>{});
+  Object.defineProperty(win.navigator,'clipboard',{configurable:true,value:{writeText}});
+  exportBtn.click();
+  expect(exportMenu.hidden).toBe(false);
+  expect(exportBtn.getAttribute('aria-expanded')).toBe('true');
+  doc.getElementById('export-copy-list').click();
+  await flush();
+  expect(exportMenu.hidden).toBe(true);
+  expect(writeText).toHaveBeenCalledWith('Camp One (CP3G9KS) - D03120200, D03120201\nCamp Two (CP9Z1AB) - D03120202');
+
+  let capturedBlob=null;
+  let capturedDownload='';
+  win.URL.createObjectURL=jest.fn(blob=>{capturedBlob=blob;return 'blob:reccies-csv';});
+  win.URL.revokeObjectURL=jest.fn();
+  const origClick=win.HTMLAnchorElement.prototype.click;
+  win.HTMLAnchorElement.prototype.click=function(){capturedDownload=this.download;};
+  try{
+   exportBtn.click();
+   doc.getElementById('export-excel-file').click();
+   await flush();
+  }finally{
+   win.HTMLAnchorElement.prototype.click=origClick;
+  }
+  expect(capturedDownload).toBe('reccies-2026-09.csv');
+  expect(capturedBlob).not.toBeNull();
+  const bytes=new Uint8Array(await capturedBlob.arrayBuffer());
+  expect(Array.from(bytes.slice(0,3))).toEqual([0xEF,0xBB,0xBF]);
+  const csvText=new TextDecoder().decode(bytes.slice(3));
+  expect(csvText).toContain('D Number,Campaign Name,Campaign ID');
+  expect(csvText).toContain('D03120200,Camp One,CP3G9KS');
+  expect(csvText).toContain("'=1+1");
+
+  doc.getElementById('search').value='NO_MATCH_999';
+  doc.getElementById('search').dispatchEvent(new win.Event('input'));
+  await flush();
+  expect(exportControls.hidden).toBe(true);
+ }finally{dom.window.close();}
+});

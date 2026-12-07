@@ -10,7 +10,7 @@
     let teamBreakdownMinimised = false, teamBreakdownExpanded = false, instantBannerOverride = null, lastSheetCheckAt = 0;
     let lastTrackerProgressMode = '';
     let activityLog = [], autoBannerNotice = null, autoBannerMerged = false, autoDockRafId = null;
-    let doneCelebrated = {};
+    let doneCelebrated = {}, celebrationBurstRunning = false;
     const selectedSourceRows = new Set();
     const exitMultiSelect = () => { multiSelectMode = false; selectedSourceRows.clear(); };
     const readyToMarkRows = () => shownRows().filter(row => !row.issue && row.reccied.trim().toLowerCase() !== 'yes' && tracker?.checks?.[row.sourceRow]?.state === 'ready');
@@ -375,10 +375,99 @@
             finally { link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 1000); }
         } catch (_) { message('Could not download timings. You can still select and copy the report below.', true); }
     });
+    function closeExportMenu(restoreFocus = false) {
+        const menu = $('export-menu');
+        const toggle = $('export-list');
+        const wasOpen = Boolean(menu && !menu.hidden);
+        if (menu) menu.hidden = true;
+        if (toggle) {
+            toggle.setAttribute('aria-expanded', 'false');
+            if (restoreFocus && wasOpen) toggle.focus();
+        }
+    }
+    function launchDoneConfetti() {
+        if (celebrationBurstRunning || window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return;
+        if (typeof window.confetti?.create !== 'function') return;
+        celebrationBurstRunning = true;
+        const canvas = document.createElement('canvas');
+        canvas.className = 'reccie-confetti-canvas';
+        canvas.setAttribute('aria-hidden', 'true');
+        document.body.append(canvas);
+        let fire;
+        try {
+            fire = window.confetti.create(canvas, { resize: true, useWorker: false });
+        } catch {
+            canvas.remove();
+            celebrationBurstRunning = false;
+            return;
+        }
+        const colors = ['#b8005c', '#e64980', '#16a34a', '#f59e0b', '#38bdf8'];
+        Promise.allSettled([
+            fire({ particleCount: 40, spread: 72, startVelocity: 32, ticks: 140, scalar: 0.9, origin: { x: 0.5, y: 0.32 }, colors }),
+            fire({ particleCount: 24, angle: 60, spread: 52, startVelocity: 28, ticks: 130, scalar: 0.85, origin: { x: 0.15, y: 0.42 }, colors }),
+            fire({ particleCount: 24, angle: 120, spread: 52, startVelocity: 28, ticks: 130, scalar: 0.85, origin: { x: 0.85, y: 0.42 }, colors })
+        ]).finally(() => {
+            canvas.remove();
+            celebrationBurstRunning = false;
+        });
+    }
+    function formatCampaignListText(rows) {
+        return campaignGroups(rows).map(entry => {
+            const first = entry[0] || {};
+            const label = first.campaignName && first.campaignId
+                ? `${first.campaignName} (${first.campaignId})`
+                : first.campaignName || first.campaignId || 'No campaign';
+            const numbers = [...new Set(entry.map(item => item.dNumber).filter(Boolean))];
+            return `${label} - ${numbers.join(', ')}`;
+        }).join('\n');
+    }
+    function csvEscape(value) {
+        let str = String(value ?? '');
+        if (/^[=+@]/.test(str)) str = `'${str}`;
+        return /[",\n\r]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+    }
+    function buildShownCsv(rows) {
+        const headers = ['D Number', 'Campaign Name', 'Campaign ID', 'Client', 'Supplier', 'Order', 'Report Month', 'Buyer', 'Ops Assigned', 'Group', 'Tracker Reccied', 'Prisma Status', 'Comments', 'Campaign URL'];
+        const lines = [headers.map(csvEscape).join(',')];
+        rows.forEach(row => {
+            const result = tracker?.checks?.[row.sourceRow];
+            const stateKey = row.issue ? 'review' : result?.state;
+            const statusText = row.issue || labels[stateKey] || (stateKey === 'ready' ? 'Reconciled in Prisma' : '') || (result?.message || '');
+            lines.push([
+                row.dNumber,
+                row.campaignName,
+                row.campaignId,
+                row.client,
+                row.supplier,
+                row.order,
+                row.month || tracker?.month || '',
+                row.buyer,
+                row.ops,
+                row.group,
+                row.reccied,
+                statusText,
+                row.comments,
+                core.campaignUrl(row) || ''
+            ].map(csvEscape).join(','));
+        });
+        return lines.join('\r\n');
+    }
+    function downloadCsv(filename, csv) {
+        const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
     function setBusy(value) {
         busy = value;
+        if (value) closeExportMenu();
         $('open-all-campaigns').disabled = value || openingCampaigns;
-        ['refresh-sheet', 'csv-file', 'report-month', 'sheet-url', 'forget-report', 'assignment', 'person', 'search', 'show-by', 'tracker-status', 'show-progress-bars', 'show-team-workload', 'background-sync', 'post-verify-mark', 'post-verify-dismiss', 'retry-failed-rows', 'reverify-all', 'toggle-multi-select', 'select-ready-rows', 'multi-select-clear', 'multi-select-note'].forEach(id => { if ($(id)) $(id).disabled = value; });
+        ['refresh-sheet', 'csv-file', 'report-month', 'sheet-url', 'forget-report', 'assignment', 'person', 'search', 'show-by', 'tracker-status', 'show-progress-bars', 'show-team-workload', 'background-sync', 'post-verify-mark', 'post-verify-dismiss', 'retry-failed-rows', 'reverify-all', 'toggle-multi-select', 'select-ready-rows', 'multi-select-clear', 'multi-select-note', 'export-list', 'export-copy-list', 'export-excel-file'].forEach(id => { if ($(id)) $(id).disabled = value; });
         if ($('multi-select-mark')) $('multi-select-mark').disabled = value || selectedSourceRows.size > 100;
         document.querySelectorAll('[name=mode]').forEach(input => { input.disabled = value; });
         if ($('refresh-tracker')) $('refresh-tracker').disabled = value;
@@ -679,6 +768,7 @@
             innerNodes.push(expand);
         }
         bodyInner.replaceChildren(...innerNodes);
+        if (bodyInner.querySelector('.reccie-team-done.is-celebrating')) launchDoneConfetti();
         body.setAttribute('aria-hidden', String(teamBreakdownMinimised));
         container.classList.toggle('is-minimised', teamBreakdownMinimised);
         return teamBreakdownMinimised ? { visible: true, showingTeamTotal: false } : { visible: true, showingTeamTotal: true, yes: teamYes, total: teamTotal };
@@ -761,6 +851,11 @@
         const openAll = $('open-all-campaigns');
         openAll.hidden = campaignCount === 0;
         openAll.textContent = `Open Campaigns (${campaignCount})`;
+        const exportControls = $('export-controls');
+        if (exportControls) {
+            exportControls.hidden = shown.length === 0;
+            if (!shown.length) closeExportMenu();
+        }
         const grouped = $('show-by').value === 'campaign';
         const entries = grouped ? campaignGroups(shown) : shown;
         const canWrite = Boolean(manualWrites?.available() && !observed());
@@ -1500,7 +1595,46 @@
     document.querySelectorAll('.multi-select-preset').forEach(btn => {
         btn.addEventListener('click', () => manualWrites?.quickNote(shownRows().filter(r => selectedSourceRows.has(r.sourceRow)), btn.dataset.preset));
     });
+    $('export-list')?.addEventListener('click', event => {
+        event.stopPropagation();
+        if (busy) return;
+        const menu = $('export-menu');
+        const toggle = $('export-list');
+        if (!menu || !toggle) return;
+        const open = menu.hidden;
+        menu.hidden = !open;
+        toggle.setAttribute('aria-expanded', String(open));
+    });
+    $('export-copy-list')?.addEventListener('click', async () => {
+        const rows = shownRows();
+        closeExportMenu();
+        if (!rows.length) return;
+        const copyText = formatCampaignListText(rows);
+        try {
+            await navigator.clipboard.writeText(copyText);
+            showToast(`Copied campaign list (${counted(campaignGroups(rows).length, 'campaign')})`);
+        } catch (error) {
+            showToast(error?.message || 'Unable to copy campaign list.', true);
+        }
+    });
+    $('export-excel-file')?.addEventListener('click', () => {
+        const rows = shownRows();
+        closeExportMenu();
+        if (!rows.length) return;
+        const monthSlug = tracker?.month || $('report-month')?.value || 'export';
+        downloadCsv(`reccies-${monthSlug}.csv`, buildShownCsv(rows));
+        showToast(`Exported ${counted(rows.length, 'D number')}`);
+    });
+    document.addEventListener('click', event => {
+        const controls = $('export-controls');
+        const menu = $('export-menu');
+        if (controls && menu && !menu.hidden && !controls.contains(event.target)) closeExportMenu();
+    });
     document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && $('export-menu') && !$('export-menu').hidden) {
+            closeExportMenu(true);
+            return;
+        }
         if (event.key === 'Escape' && multiSelectMode && !document.querySelector('dialog[open]')) {
             exitMultiSelect();
             syncMultiSelectUi();
