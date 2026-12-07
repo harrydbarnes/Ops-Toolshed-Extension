@@ -186,6 +186,29 @@ describe('financial verification jobs',()=>{
             expect(state.reccieAutomationLastRun).toMatchObject({state:'complete',campaignId:'CP3G9KS'});
         }finally{jest.useRealTimers();}
     });
+    test('receipt recovery clears pending lastAutoUpdate on complete, not_started, and exhausted checks',async()=>{
+        setupCheck([]);
+        state.reccieTracker.lastAutoUpdate={at:'2026-12-07T16:00:00Z',saved:0,pending:1,error:''};
+        state['reccieAutoReceipt:done2']={requestId:'done2',mode:'main',month:'2026-09',attempts:0};
+        dispatchTrackerWrite.mockResolvedValueOnce({write:{state:'complete'}});
+        await runReccieAlarm({name:RECCIE_ALARM+'receipt:done2'});
+        expect(state.reccieTracker.lastAutoUpdate.pending).toBe(0);
+        expect(state['reccieAutoReceipt:done2']).toBeUndefined();
+
+        state.reccieTracker.lastAutoUpdate.pending=1;
+        state['reccieAutoReceipt:ns']={requestId:'ns',mode:'main',month:'2026-09',attempts:0};
+        dispatchTrackerWrite.mockResolvedValueOnce({write:{state:'not_started'}});
+        await runReccieAlarm({name:RECCIE_ALARM+'receipt:ns'});
+        expect(state.reccieTracker.lastAutoUpdate.pending).toBe(0);
+        expect(state['reccieAutoReceipt:ns']).toBeUndefined();
+
+        state.reccieTracker.lastAutoUpdate.pending=1;
+        state['reccieAutoReceipt:stuck']={requestId:'stuck',mode:'main',month:'2026-09',attempts:2};
+        dispatchTrackerWrite.mockResolvedValueOnce({write:{state:'pending'}});
+        await runReccieAlarm({name:RECCIE_ALARM+'receipt:stuck'});
+        expect(state.reccieTracker.lastAutoUpdate.pending).toBe(0);
+        expect(state.reccieTracker.lastAutoUpdate.error).toContain('three checks');
+    });
 });
 test('retry policy distinguishes processing and temporary errors from access, mismatches and unreconciled lines',()=>{
     const {retryableReccieCheck}=require('../background/reccies');

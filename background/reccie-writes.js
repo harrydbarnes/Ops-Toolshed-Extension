@@ -92,7 +92,24 @@ async function applyReceipt(result,key,mode,month,queueWrite){
                 if(typeof matches[0].commentsAfter==='string'&&row.comments!==matches[0].commentsAfter){row.comments=matches[0].commentsAfter;changed=true;}
             }
         }
-        if(changed){tracker.revision=crypto.randomUUID();tracker.lastManualSave={requestId:result.requestId,at:new Date().toISOString()};const values={[`${key}:${month}`]:tracker};if(active?.month===month)values[key]=tracker;await chrome.storage.local.set(values);}
+        const hadPendingAuto=Number(tracker.lastAutoUpdate?.pending)>0;
+        if(hadPendingAuto){
+            const savedCount=result.results.filter(item=>item.confirmed===true&&item.state==='updated').length;
+            const unsuccessful=result.results.find(item=>!item.confirmed);
+            tracker.lastAutoUpdate={
+                at:new Date().toISOString(),
+                saved:savedCount,
+                pending:0,
+                error:unsuccessful?(unsuccessful.reason||'Some tracker rows were not saved. Review them manually.'):'',
+                eligible:tracker.lastAutoUpdate.eligible??result.results.length
+            };
+        }
+        if(changed||hadPendingAuto){
+            if(changed){tracker.revision=crypto.randomUUID();tracker.lastManualSave={requestId:result.requestId,at:new Date().toISOString()};}
+            const values={[`${key}:${month}`]:tracker};
+            if(active?.month===month)values[key]=tracker;
+            await chrome.storage.local.set(values);
+        }
     });
     return tracker;
 }

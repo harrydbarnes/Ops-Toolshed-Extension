@@ -171,5 +171,17 @@ describe('manual Reccies worker writes',()=>{
         fetchMock.mockRejectedValueOnce(Error('Offline'));
         await expect(getSharedChecks([{campaignId:'CP3G9KS',month:'2026-09'}])).resolves.toEqual({});
     });
+    test('trackerWriteStatus clears pending lastAutoUpdate on complete even if rows are already synced',async()=>{
+        state.reccieTracker.lastAutoUpdate={at:'2026-12-07T16:00:00Z',saved:0,pending:1,error:'',eligible:1};
+        fetchMock.mockResolvedValueOnce(response({requestId,mode:'main',month:'2026-09',state:'complete',results:[{dNumber:'D03120200',campaignId:'CP3G9KS',month:'2026-09',state:'updated',after:'Yes',confirmed:true}]}));
+        await manual({operation:'trackerWriteStatus',mode:'main',month:'2026-09',requestId},context);
+        expect(state.reccieTracker.rows[0].reccied).toBe('Yes');
+        expect(state.reccieTracker.lastAutoUpdate).toMatchObject({saved:1,pending:0,error:''});
+
+        state.reccieTracker.lastAutoUpdate={at:'2026-12-07T16:01:00Z',saved:0,pending:1,error:'',eligible:1};
+        fetchMock.mockResolvedValueOnce(response({requestId,mode:'main',month:'2026-09',state:'complete',results:[{dNumber:'D03120200',campaignId:'CP3G9KS',month:'2026-09',state:'already_yes',after:'Yes',confirmed:true}]}));
+        await manual({operation:'trackerWriteStatus',mode:'main',month:'2026-09',requestId},context);
+        expect(state.reccieTracker.lastAutoUpdate).toMatchObject({saved:0,pending:0,error:''});
+    });
 
 });

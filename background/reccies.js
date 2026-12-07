@@ -837,6 +837,18 @@ export async function runReccieAlarm(alarm){
         const requestId=alarm.name.slice((RECCIE_ALARM+'receipt:').length),key='reccieAutoReceipt:'+requestId;
         const saved=(await chrome.storage.local.get(key))[key];
         if(saved&&saved.attempts<3){
+            const clearPendingAuto=async(error='')=>{
+                const trackerKey=core.trackerKey(saved.mode,saved.month);
+                await queueWrite(async()=>{
+                    const data=await chrome.storage.local.get([trackerKey,`${trackerKey}:${saved.month}`]);
+                    const active=data[trackerKey],report=active?.month===saved.month?active:data[`${trackerKey}:${saved.month}`];
+                    if(!report||report.month!==saved.month||!(Number(report.lastAutoUpdate?.pending)>0))return;
+                    report.lastAutoUpdate={...report.lastAutoUpdate,at:new Date().toISOString(),pending:0,...(error?{error}:{})};
+                    const values={[`${trackerKey}:${saved.month}`]:report};
+                    if(active?.month===saved.month)values[trackerKey]=report;
+                    await chrome.storage.local.set(values);
+                });
+            };
             if(checking){await chrome.alarms.create(alarm.name,{when:Date.now()+30000});return;}
             try{
                 await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),kind:'receipt',state:'recovering',message:'Checking the existing save receipt; the save is not sent again.'}});
@@ -845,6 +857,7 @@ export async function runReccieAlarm(alarm){
                 if(result.write.state==='complete'){
                     const trackerKey=core.trackerKey(saved.mode,saved.month),prefKey=saved.mode==='main'?'recciePreferences':`${trackerKey}:preferences`;
                     const data=await chrome.storage.local.get([trackerKey,prefKey,'reccieAutomation']),tracker=data[trackerKey];
+                    let ranNextBatch=false;
                     if(data.reccieAutomation?.autoMark&&(!saved.financial||data.reccieAutomation.afterFinancial)&&tracker?.source?.type==='google'&&tracker.month===saved.month){
                         const prefs=await assignmentPrefs(data[prefKey],tracker);
                         const cover=saved.financial&&saved.cover&&data.reccieAutomation.autoCover&&saved.cover.email===await verifiedCoverAccount()?saved.cover:null;
@@ -854,19 +867,25 @@ export async function runReccieAlarm(alarm){
                         });
                         let revision=tracker.revision;
                         for(let offset=0;offset<remaining.length;offset+=500){
+                            ranNextBatch=true;
                             const updated=await checkRows({mode:saved.mode,month:saved.month,revision,rowIds:remaining.slice(offset,offset+500),financial:saved.financial},cover);
                             revision=updated.revision;
                             if(updated.lastAutoUpdate?.pending)break;
                         }
                     }
+                    if(!ranNextBatch)await clearPendingAuto();
                     await clearAutoReceipt(requestId);return;
                 }
-                if(result.write.state==='not_started'){await clearAutoReceipt(requestId);return;}
+                if(result.write.state==='not_started'){await clearPendingAuto();await clearAutoReceipt(requestId);return;}
             }catch(error){await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),kind:'receipt',state:'error',message:error.message}});}
             saved.attempts++;saved.due=Date.now()+60000;
             await chrome.storage.local.set({[key]:saved});
             if(saved.attempts<3)await chrome.alarms.create(alarm.name,{when:saved.due});
-            else await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),state:'attention',message:'Save recovery stopped after three checks. Check the save result before another update.'}});
+            else {
+                const msg='Save recovery stopped after three checks. Check the save result before another update.';
+                await clearPendingAuto(msg);
+                await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),state:'attention',message:msg}});
+            }
         }
         return;
     }
