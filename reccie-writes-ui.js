@@ -236,7 +236,10 @@
             const title=node('h2',statusOnly?'Tracker save result':'Update Tracker Status');title.id='tracker-write-title';
             const intro=node('p',edits?'This updates tracker comments and the selected Yes/No values only. It does not change Prisma. Non-empty notes highlight matching rows yellow.':'This updates the tracker only. It does not change Prisma. Campaign updates include only D numbers matching your current filters.');
             intro.className='tracker-write-intro';
-            const status=node('p');status.className='tracker-write-status';const showStatus=(value,active=false)=>window.reccieStatus.render(status,value,active);showStatus('Reading live tracker values and matching D numbers. Google may take up to 25 seconds to respond.',true);status.setAttribute('role','status');status.setAttribute('aria-live','polite');
+            const status=node('p');status.className='tracker-write-status';const showStatus=(value,active=false)=>window.reccieStatus.render(status,value,active);status.setAttribute('role','status');status.setAttribute('aria-live','polite');
+            const allVerifiedReady=!statusOnly&&!edits&&Array.isArray(rows)&&rows.length>0&&rows.every(row=>context.tracker?.checks?.[row.sourceRow]?.state==='ready');
+            const instant=allVerifiedReady;
+            if(!instant)showStatus('Reading live tracker values and matching D numbers. Google may take up to 25 seconds to respond.',true);
             const list=node('ul');list.className='tracker-write-rows';
             if(!statusOnly&&Array.isArray(rows)&&rows.length){
                 const editMap=Array.isArray(edits)?new Map(edits.map(edit=>[edit.sourceRow,edit])):null;
@@ -245,7 +248,6 @@
                     return node('li',edit?`${row.dNumber}: ${row.reccied||'Blank'} → ${edit.reccied}${edit.comments?' · '+edit.comments:''}`:`${row.dNumber}: ${row.reccied||'Blank'} → Yes`);
                 }));
             }
-            const allVerifiedReady=!statusOnly&&!edits&&Array.isArray(rows)&&rows.length>0&&rows.every(row=>context.tracker?.checks?.[row.sourceRow]?.state==='ready');
             const needsAssignOption=!statusOnly&&!edits&&Array.isArray(rows)&&rows.some(row=>!isAssignedToCurrentUser(row,context));
             const label=node('label');const confirm=node('input');confirm.type='checkbox';confirm.checked=allVerifiedReady;label.append(confirm,document.createTextNode(edits?' I have reviewed these comments and tracker statuses.':rows?.length===1?' I have reconciled this placement and want to mark it Yes.':' I have reconciled these placements and want to mark them Yes.'));
             label.hidden=!!statusOnly||allVerifiedReady;
@@ -268,7 +270,13 @@
                 if(!window.reccieUi?.closeDialog(dialog,finish))finish();
             }
             const topClose=addCloseButton(dialog,()=>closeDialog());
-            function work(value){working=value;topClose.disabled=value;cover.disabled=value;removeComments.disabled=value;refresh.disabled=value;close.disabled=value;check.disabled=value;confirm.disabled=value;save.disabled=value||!confirm.checked||!preview?.results?.some(r=>['eligible','already_yes','unchanged'].includes(r.state));}
+            function work(value){working=value;topClose.disabled=value;cover.disabled=value;removeComments.disabled=value;refresh.disabled=value;close.disabled=value;check.disabled=value;confirm.disabled=value;save.disabled=value||!confirm.checked||(!instant&&!preview?.results?.some(r=>['eligible','already_yes','unchanged'].includes(r.state)));}
+            function renderInstantDetails(){
+                list.replaceChildren(...rows.map(row=>node('li',`${row.dNumber}: ${row.reccied||'Blank'} → Yes`)));
+                const commented=rows.filter(row=>row.comments?.trim());
+                removeLabel.hidden=!commented.length&&!removeComments.checked;
+                for(const row of commented)list.append(node('li',`${row.dNumber} comment${removeComments.checked?' to remove':''}: ${row.comments.trim()}`));
+            }
             function display(results){list.replaceChildren(...(results||[]).map(r=>node('li',`${r.dNumber}: ${r.state==='eligible'?`${r.before||'Blank'} → ${r.after||'Yes'}${edits?' · '+(r.commentsAfter||'(empty comment)'):''}`:r.state==='already_yes'?'Already Yes':r.state==='updated'?`Saved ${r.after||'Yes'}${typeof r.commentsAfter==='string'?' · '+r.commentsAfter:''}`:r.reason||r.state}${r.opsAfter&&['eligible','updated'].includes(r.state)?' · Ops Assigned: '+(r.opsBefore||'Unassigned')+' → '+r.opsAfter:''}`)));}
             function scheduleCheck(){
                 clearTimeout(pollTimer);
@@ -293,14 +301,16 @@
             }
             async function checkResult(){if(closed||working)return;clearTimeout(pollTimer);work(true);showStatus('Checking save result',true);try{receipt(await request('trackerWriteStatus',{requestId},context));}catch(error){if(accessErrors.has(error.code)){showStatus(error.message);close.textContent='Close';}else{showStatus(`${error.message} Checking again automatically.`,true);scheduleCheck();}}finally{work(false);}}
             refresh.addEventListener('click',()=>{if(working)return;closeDialog(()=>void open(rows,false,edits,clearComments,assignToMe));});
-            cover.addEventListener('change',()=>{if(working)return;const selected=cover.checked;closeDialog(()=>void open(rows,false,edits,clearComments,selected));});
-            removeComments.addEventListener('change',()=>{if(working)return;const selected=removeComments.checked;closeDialog(()=>void open(rows,false,edits,selected,assignToMe));});
+            cover.addEventListener('change',()=>{if(working||instant)return;const selected=cover.checked;closeDialog(()=>void open(rows,false,edits,clearComments,selected));});
+            removeComments.addEventListener('change',()=>{if(working)return;if(instant){renderInstantDetails();return;}const selected=removeComments.checked;closeDialog(()=>void open(rows,false,edits,selected,assignToMe));});
             close.addEventListener('click',closeDialog);dialog.addEventListener('cancel',event=>{event.preventDefault();closeDialog();});
             confirm.addEventListener('change',()=>work(false));check.addEventListener('click',checkResult);
             save.addEventListener('click',async()=>{
-                if(working||!confirm.checked||!preview)return;
-                work(true);requestId=preview.requestId;remember(requestId,context);label.hidden=save.hidden=coverLabel.hidden=removeLabel.hidden=refresh.hidden=check.hidden=true;showStatus('Saving to the tracker',true);
-                try{receipt(await request('commitTrackerWrite',{requestId},context));}
+                if(working||!confirm.checked||(!instant&&!preview))return;
+                requestId=instant?(globalThis.crypto?.randomUUID?.()||`m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2,12)}-${Math.random().toString(36).slice(2,12)}`):preview.requestId;
+                const args=instant?{requestId,rowIds:rows.map(r=>r.sourceRow),...(cover.checked?{assignToMe:true}:{}),...(removeComments.checked?{clearComments:true}:{})}:{requestId};
+                work(true);remember(requestId,context);label.hidden=save.hidden=coverLabel.hidden=removeLabel.hidden=refresh.hidden=check.hidden=true;showStatus('Saving to the tracker',true);
+                try{receipt(await request(instant?'autoCommitTrackerWrite':'commitTrackerWrite',args,context));}
                 catch(error){
                     label.hidden=save.hidden=true;close.textContent='Close';
                     if(error.code==='TRANSPORT_UNCERTAIN'){
@@ -318,7 +328,10 @@
             try{
                 const allowed=await chrome.permissions.request({origins});if(!allowed)throw Error('Google script access was not granted.');
                 if(statusOnly){receipt(await request('trackerWriteStatus',{requestId},context));}
-                else{
+                else if(instant){
+                    renderInstantDetails();
+                    showStatus(`${rows.length} D number${rows.length===1?'':'s'} will be marked Yes. Click ${rows.length===1?'Confirm update':'Confirm updates'} to save directly to the tracker.`);
+                }else{
                     const response=await request(edits?'previewTrackerEdit':'previewTrackerWrite',{rowIds:rows.map(r=>r.sourceRow),...(assignToMe?{assignToMe:true}:{}),...(edits?{edits}:clearComments?{clearComments:true}:{})},context);preview=response.write;display(preview.results);
                     if(!edits){
                         const commented=preview.results.filter(item=>item.hasComment||item.commentsBefore?.trim());

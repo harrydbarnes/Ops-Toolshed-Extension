@@ -180,7 +180,7 @@ async function runTrackerWrite(request,{queueWrite,assertActive,automatic=false,
         delete result.token;return {write:result};
     }
     if(request.operation==='autoCommitTrackerWrite'){
-        if(!automatic||typeof beforeCommit!=='function')throw Error('Automatic tracker updates need a current opt-in check.');
+        if(automatic&&typeof beforeCommit!=='function')throw Error('Automatic tracker updates need a current opt-in check.');
         if(typeof request.requestId!=='string'||!/^[a-zA-Z0-9-]{20,80}$/.test(request.requestId))throw Error('Invalid save request.');
         if(!Array.isArray(request.rowIds)||!request.rowIds.length||request.rowIds.length>100||new Set(request.rowIds).size!==request.rowIds.length)throw Error('Select between 1 and 100 D numbers for one update.');
         const rows=request.rowIds.map(id=>{
@@ -189,12 +189,12 @@ async function runTrackerWrite(request,{queueWrite,assertActive,automatic=false,
             return {dNumber:matches[0].dNumber,campaignId:matches[0].campaignId};
         });
         const clearComments=request.clearComments===true;
-        const assignToMe=request.assignToMe===true&&cover?.assign===true;
+        const assignToMe=request.assignToMe===true&&(!automatic||cover?.assign===true);
         const payload={requestId:request.requestId,mode,month,rows,...(assignToMe?{assignToMe:true}:{}),cause:'verified',...(clearComments?{clearComments:true}:{})};
         await chrome.storage.local.set({[receiptKey(mode,month)]:{requestId:request.requestId,mode,month}});
-        let result=await api('autoCommit',payload,beforeCommit,timings);
+        let result=await api('autoCommit',payload,automatic?beforeCommit:undefined,timings);
         if(typeof result.manualEnabled==='boolean'&&typeof result.email==='string'&&!result.requestId&&!result.results){
-            result=await api('autoCommit',payload,beforeCommit,timings);
+            result=await api('autoCommit',payload,automatic?beforeCommit:undefined,timings);
         }
         if(result.requestId!==request.requestId||!Array.isArray(result.results))throw Error('Unexpected save receipt. Use Check save result before retrying.');
         if(assignToMe&&result.assignToMe!==true)throw Error('The Google tracker service needs the assignment update. No changes saved.');

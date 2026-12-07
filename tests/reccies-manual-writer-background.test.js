@@ -153,6 +153,14 @@ describe('manual Reccies worker writes',()=>{
         expect(result.tracker.rows[0].reccied).toBe('Yes');
         expect(state['reccieManualSave:main:2026-09']).toEqual({requestId,mode:'main',month:'2026-09'});
     });
+    test('manual autoCommitTrackerWrite honors assignToMe and clearComments without an automatic opt-in hook',async()=>{
+        fetchMock.mockResolvedValueOnce(response({requestId,mode:'main',month:'2026-09',state:'complete',kind:'edit',assignToMe:true,clearComments:true,results:[{dNumber:'D03120200',campaignId:'CP3G9KS',month:'2026-09',state:'updated',after:'Yes',commentsAfter:'',opsAfter:'Harry',confirmed:true}]}));
+        const result=await manual({operation:'autoCommitTrackerWrite',requestId,mode:'main',month:'2026-09',revision:'original',rowIds:[2],assignToMe:true,clearComments:true},context);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({operation:'autoCommit',requestId,cause:'verified',assignToMe:true,clearComments:true,rows:[{dNumber:'D03120200',campaignId:'CP3G9KS'}]});
+        expect(result.tracker.rows[0].reccied).toBe('Yes');
+        expect(result.tracker.rows[0].comments).toBe('');
+    });
     test('getSharedChecks and putSharedChecks read and publish cache entries and fail open cleanly',async()=>{
         const {getSharedChecks,putSharedChecks}=require('../background/reccie-writes');
         fetchMock.mockResolvedValueOnce(response({hits:{'CP3G9KS:2026-09':{checkedAt:'2026-12-04T16:00:00.000Z',records:[{d:'D03120200',ok:'1',st:'SUCCESSFUL'}]}}})).mockResolvedValueOnce(response({stored:1}));

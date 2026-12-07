@@ -1384,7 +1384,7 @@ test.each([0,1])('shows automatic save failures and remaining rows (pending %i)'
  }finally{dom.window.close();}
 });
 test('post-verify banner offers batched Mark Yes only for verified-ready rows',async()=>{
- const liveSource={type:'google',url:'https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495'},writeId='01234567-89ab-cdef-0123-456789abcdef';
+ const liveSource={type:'google',url:'https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495'};
  const {dom,win,getData}=create({trackerStatus:'any'},liveSource,true);
  try{
   await flush();
@@ -1401,8 +1401,8 @@ test('post-verify banner offers batched Mark Yes only for verified-ready rows',a
     tracker.lastCheckTiming={method,concurrency:method.concurrency,campaignsDetail:[],retries:0};
     return {status:'success',tracker};
    }
-   if(request.operation==='previewTrackerWrite'){
-    return {status:'success',write:{requestId:writeId,results:[{dNumber:'D03120200',state:'eligible',before:'No'}]}};
+   if(request.operation==='autoCommitTrackerWrite'){
+    return {status:'success',write:{requestId:request.requestId,state:'complete',results:[{dNumber:'D03120200',state:'updated',after:'Yes',confirmed:true}]}};
    }
    return {status:'success',tracker};
   });
@@ -1412,8 +1412,12 @@ test('post-verify banner offers batched Mark Yes only for verified-ready rows',a
   expect(doc.getElementById('post-verify-title').textContent).toBe('1 verified ready in Prisma');
   expect(doc.getElementById('post-verify-mark').textContent).toBe('Mark 1 as Yes');
   doc.getElementById('post-verify-mark').click();await flush();
-  expect(win.chrome.runtime.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({operation:'previewTrackerWrite',rowIds:[2]}));
+  expect(win.chrome.runtime.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({operation:'previewTrackerWrite'}));
   expect(doc.getElementById('tracker-write-title').textContent).toBe('Update Tracker Status');
+  const confirmButton=[...doc.querySelectorAll('dialog.tracker-write-dialog button')].find(b=>b.textContent==='Confirm update');
+  expect(confirmButton.disabled).toBe(false);
+  confirmButton.click();await flush();
+  expect(win.chrome.runtime.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({operation:'autoCommitTrackerWrite',rowIds:[2]}));
  }finally{dom.window.close();}
 });
 
@@ -1645,14 +1649,14 @@ test('clicking stop button during stale Google Sheet sync stops before sending c
  }finally{dom.window.close();}
 });
 
-test('Mark Yes dialog skips reconciled/assign checkboxes when verified and assigned to user, and explains blocked rows',async()=>{
+test('Mark Yes dialog skips reconciled/assign checkboxes and live preview when verified, while explaining blocked rows on unverified previews',async()=>{
  const liveSource={type:'google',url:'https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495'};
  const writeId='01234567-89ab-cdef-0123-456789abcdef';
  const first=create({trackerStatus:'any'},liveSource,true);
  try{
   await flush();await flush();
   const doc=first.win.document,tracker=first.getData().reccieTracker;
-  tracker.checks={2:{state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL'}};
+  tracker.checks={2:{state:'outstanding',reconciled:'0',buyStatus:'SUCCESSFUL'}};
   doc.getElementById('search').dispatchEvent(new first.win.Event('input'));
   first.win.chrome.runtime.sendMessage.mockImplementation(async req=>{
    if(req.operation==='previewTrackerWrite')return {status:'success',write:{requestId:writeId,results:[{dNumber:'D03120200',state:'skipped',reason:'Record identifier missing or changed.'}]}};
@@ -1667,19 +1671,30 @@ test('Mark Yes dialog skips reconciled/assign checkboxes when verified and assig
 
  const second=create({person:'__all__',trackerStatus:'any'},liveSource,true);
  second.getData().reccieTracker.rows[0].ops='Other';
+ second.getData().reccieTracker.rows[0].comments='Waiting on spend';
  second.getData().reccieTracker.checks={2:{state:'ready',reconciled:'1',buyStatus:'SUCCESSFUL'}};
  try{
   await flush();await flush();
   const doc=second.win.document,tracker=second.getData().reccieTracker;
   second.win.chrome.runtime.sendMessage.mockImplementation(async req=>{
-   if(req.operation==='previewTrackerWrite')return {status:'success',write:{requestId:writeId,results:[{dNumber:'D03120200',state:'eligible',before:'No',after:'Yes'}]}};
+   if(req.operation==='autoCommitTrackerWrite')return {status:'success',write:{requestId:req.requestId,state:'complete',assignToMe:true,clearComments:true,results:[{dNumber:'D03120200',state:'updated',after:'Yes',commentsAfter:'',opsAfter:'Harry',confirmed:true}]}};
    return {status:'success',tracker};
   });
   doc.querySelector('.tracker-mark-yes').click();await flush();await flush();
   const dialog=doc.querySelector('dialog.tracker-write-dialog');
-  expect(dialog.querySelector('[aria-label="Assign to me"]').closest('label').hidden).toBe(false);
+  expect(second.win.chrome.runtime.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({operation:'previewTrackerWrite'}));
+  const assignBox=dialog.querySelector('[aria-label="Assign to me"]');
+  const removeBox=dialog.querySelector('[aria-label="Remove existing comments when marking Yes"]');
+  expect(assignBox.closest('label').hidden).toBe(false);
+  expect(removeBox.closest('label').hidden).toBe(false);
+  expect(dialog.querySelector('.tracker-write-rows').textContent).toContain('D03120200 comment: Waiting on spend');
   expect([...dialog.querySelectorAll('label input[type=checkbox]')][0].closest('label').hidden).toBe(true);
-  expect([...dialog.querySelectorAll('button')].find(b=>b.textContent==='Confirm update').disabled).toBe(false);
+  const confirmButton=[...dialog.querySelectorAll('button')].find(b=>b.textContent==='Confirm update');
+  expect(confirmButton.disabled).toBe(false);
+  assignBox.click();removeBox.click();
+  expect(dialog.querySelector('.tracker-write-rows').textContent).toContain('D03120200 comment to remove: Waiting on spend');
+  confirmButton.click();await flush();
+  expect(second.win.chrome.runtime.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({operation:'autoCommitTrackerWrite',rowIds:[2],assignToMe:true,clearComments:true}));
  }finally{second.dom.window.close();}
 });
 
