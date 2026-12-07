@@ -1,4 +1,4 @@
 window.buildInfo = {
-    buildDate: "28.10.2026 (13:11:03)",
-    commitId: "6040d51"
+    buildDate: "07.12.2026 (17:41:54)",
+    commitId: "5662927"
 };

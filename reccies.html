@@ -12,46 +12,114 @@
 </head>
 <body>
 <main>
+    <div class="reccie-overview">
     <header>
-        <div class="titleline"><h1>My Reccies</h1><span class="readonly">Manual tracker updates</span></div>
+        <div class="titleline"><h1 id="reccies-title">My Reccies</h1><div class="title-actions"><button type="button" class="history-badge" id="open-activity-log" aria-label="View auto-save activity log"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4.4 10.4a8.5 8.5 0 1 1 2.3 7.2"/><path d="M2.3 8.8 4.4 12.6 6.7 8.8Z" fill="currentColor" stroke="none"/><path d="M11.8 6.8v4.5l2.8 1.9"/></svg></button><button type="button" class="readonly" id="tracker-mode-badge" aria-label="Toggle between Manual Mode and Automatic Updates">Manual Mode</button></div></div>
+        <p id="reccie-progress-month"></p>
         <p class="intro">Your Reccie Tracker rows, checked against Prisma. Preview and confirm any tracker updates.</p>
     </header>
-    <fieldset class="mode-switch" id="mode-switch"><legend id="source-label">Reccie source</legend>
+    <section id="reccie-progress" class="reccie-progress" aria-label="Monthly Reccie progress" hidden>
+        <div class="reccie-progress-metric">
+            <div class="reccie-progress-label"><span>Time elapsed</span><span id="reccie-time-progress-label"></span></div>
+            <progress id="reccie-time-progress" max="5" value="0" aria-label="Time gone in the first five working days"></progress>
+        </div>
+        <div class="reccie-progress-metric">
+            <div class="reccie-progress-label"><span id="reccie-tracker-progress-title">Tracker progress</span><span id="reccie-tracker-progress-label"></span></div>
+            <progress id="reccie-tracker-progress" max="1" value="0" aria-label="Assigned tracker rows marked Yes"></progress>
+        </div>
+        <div id="reccie-team-breakdown" class="reccie-team-breakdown" hidden></div>
+        <div class="reccie-progress-context"><p id="reccie-progress-asof"></p><p id="reccie-progress-remaining"></p></div>
+    </section>
+    </div>
+    <div id="writer-top-slot">
+    <details id="writer-connection" hidden open>
+        <summary id="writer-connection-summary">Google account for tracker updates</summary>
+        <p id="writer-connection-status" role="status" aria-live="polite">Checking your Google account and spreadsheet access…</p>
+        <div class="writer-connection-actions">
+            <a id="writer-authorise" class="writer-authorise-link" target="_blank" rel="noopener">Connect my Google account</a>
+            <button id="writer-check-access" type="button">Check access</button>
+            <button id="writer-activate" type="button" class="primary" hidden>Use my Google account for updates</button>
+        </div>
+        <p id="writer-activation-hint" class="hint" hidden>Once enabled, all future tracker updates from your account will use your Google account (including on older builds). Automatic updates will pause until you turn them back on.</p>
+        <p class="hint">After this is setup, updates to the Reccie Tracker made by this feature will be done under your Google Account, as if you had done it yourself manually in the sheet</p>
+        <div class="writer-connection-footer">
+            <a href="reccie-user-test.html" target="_blank" rel="noopener">Google account setup help</a>
+            <button id="writer-skip-readonly" type="button" class="quiet" hidden>Continue in read-only mode</button>
+            <button id="writer-reset-account" type="button" class="quiet" hidden>Disconnect account</button>
+        </div>
+    </details>
+    </div>
+    <div class="reccies-source-card"><fieldset class="mode-switch" id="mode-switch"><legend id="source-label">Reccie source</legend>
         <div class="segmented-control" id="source-segments" role="group" aria-labelledby="source-label"></div>
         <label hidden><input type="radio" name="mode" value="main" checked>Main Tracker</label>
         <label hidden><input type="radio" name="mode" value="early">Early Recs</label>
         <label hidden><input type="radio" name="mode" value="automatic">Automatic</label>
     </fieldset>
     <p id="mode-description" class="hint"></p>
+    </div>
     <button id="discover-campaigns" type="button" hidden>Discover visited campaigns</button>
     <details id="coverage-details" hidden><summary>Campaign coverage</summary><div id="coverage-issues"></div></details>
-    <details id="source-details" open>
-        <summary id="source-summary"><span>Reccie tracking settings</span><span id="report-loaded-badge" class="report-loaded-badge" hidden><span aria-hidden="true">✓</span> Report loaded</span></summary>
+    <div class="reccies-settings-card"><details id="source-details" open>
+        <summary id="source-summary"><span>Reccie tracking settings</span><span id="report-loaded-badge" class="report-loaded-badge" hidden><span aria-hidden="true">✓</span> <span id="report-loaded-text">Report loaded</span></span></summary>
+        <div class="reccies-progress-setting automation-card"><label for="show-progress-bars"><input id="show-progress-bars" type="checkbox" checked> Show progress bars above the tracker</label></div>
+        <div class="reccies-progress-setting automation-card"><label for="show-team-workload"><input id="show-team-workload" type="checkbox"> Show team workload summary</label><p class="hint">Off by default. Shows remaining No counts and progress across all people or groups.</p></div>
         <div id="sheet-connection">
+        <p id="first-use-guide" class="hint">Choose the report month, read your Reccie report tab or import its CSV, then choose your assignment and name. Select Verify Reccie Status to check your rows in Prisma.</p>
         <label for="sheet-url">Google Sheet tab URL</label>
+        <p id="sheet-hint" class="hint">Open the Reccie report tab before copying its URL.</p>
         <input id="sheet-url" type="url" placeholder="https://docs.google.com/spreadsheets/d/…/edit?gid=…" autocomplete="off">
         <label for="report-month">Report month <span id="month-hint" class="hint">Applies to every row</span></label>
         <input id="report-month" type="month" required>
+        <p id="month-default-hint" class="hint">Confirm the month on first use. New reports default to the previous calendar month, advancing one month each month. Change it before reading or importing if needed. Saved reports keep their month.</p>
         <button id="refresh-sheet" type="button" class="primary">Read Google Sheet</button>
-        <p id="sheet-hint" class="hint">Uses your signed-in Google account. Open the Reccie report tab before copying its URL.</p>
-        <div class="import-row"><label for="csv-file">Or import a report CSV</label><input id="csv-file" type="file" accept=".csv,text/csv"></div>
-        <p class="hint">CSV is a snapshot. Refresh or import again after the tracker changes.</p>
+        <div class="import-row" id="csv-drop-zone">
+            <label for="csv-file" class="csv-drop-label">
+                <input id="csv-file" type="file" accept=".csv,text/csv">
+                <span class="csv-drop-icon" aria-hidden="true">📄</span>
+                <span class="csv-drop-text"><strong>Drag &amp; drop report CSV here</strong> or <span class="csv-browse-link">browse</span></span>
+            </label>
+        </div>
+        <p class="hint">CSVs are a snapshot of recs at the time they were generated. Changes made on the system and here will not sync to any tracker.</p>
         </div>
         <div class="automation-settings">
-            <label><input id="auto-mark-tracker" type="checkbox"> Automatically mark Yes after Prisma verification</label>
-            <p class="hint">For your assigned rows in connected Main Tracker and Early Recs reports. Requires a fresh, unique Reconciled = Yes and Successful buy status. Never changes Yes back to No.</p>
-            <label><input id="verify-after-financial" type="checkbox"> Verify three minutes after confirming a reconciliation update</label>
-            <p class="hint">Checks changed placements after financial confirmation; gross/date-only and unchanged lines are excluded. Automatic marking uses the setting above. Chrome must be running and Prisma signed in.</p>
-            <p id="automation-status" class="hint" role="status"></p>
+            <h3 class="automation-title">Automatic updates</h3>
+            <div class="automation-card">
+                <label for="auto-mark-tracker"><input id="auto-mark-tracker" type="checkbox"> Mark tracker Yes after verification</label>
+                <p class="hint">For your assigned Main Tracker and Early Recs rows. Both Prisma checks must pass.</p>
+            </div>
+            <div class="automation-card automation-card-sub">
+                <label for="auto-clear-comments"><input id="auto-clear-comments" type="checkbox"> Clear comments when auto marking Yes</label>
+                <p class="hint">Optional. Comments are kept unless you enable this. Changed comments are protected.</p>
+            </div>
+            <div class="automation-card">
+                <label for="verify-after-financial"><input id="verify-after-financial" type="checkbox"> Check reconciliations after Prisma updates</label>
+                <p class="hint">Checks immediately when Prisma reloads after confirming (or within 6 seconds if closed). Retries at 15s and 45s if needed. Keep Chrome open and Prisma signed in.</p>
+            </div>
+            <div class="automation-card automation-card-sub">
+                <label for="auto-cover"><input id="auto-cover" type="checkbox"> Mark Yes when I cover someone else’s recs</label>
+                <p class="hint">Requires Automatic Updates and checks after Prisma updates. Only applies to placements you change and confirm in Actualise, including when viewing All. Verify alone won’t claim another person’s work.</p>
+                <label for="auto-cover-assign"><input id="auto-cover-assign" type="checkbox"> Also change Ops Assigned to me</label>
+                <p class="hint">Only applies when cover is enabled. If your name cannot be verified, review the row manually.</p>
+            </div>
+            <div class="automation-card">
+                <label for="background-sync"><input id="background-sync" type="checkbox" checked> Keep Reccies synced in background</label>
+                <p class="hint">Checks the Google Sheet every few minutes for teammate updates and quietly pre-checks your outstanding campaigns while Prisma is open.</p>
+            </div>
+            <p id="automation-status" class="hint automation-status" role="status"></p>
         </div>
+        <div id="writer-settings-slot"></div>
     </details>
     <p id="source-status" class="hint"></p>
+    </div>
+
+
     <p id="background-progress" class="hint" role="status" aria-live="polite" hidden></p>
     <section aria-label="Find your rows" class="filters">
         <div class="filter-pair" id="assignment-fields">
-            <label>Assignment<select id="assignment"><option value="ops">Ops assigned</option><option value="buyer">Buyer</option><option value="group">Group</option><option value="any">Any assignment</option></select></label>
+            <label>Assignment<select id="assignment"><option value="ops">Ops assigned</option><option value="buyer">Buyer</option><option value="group">Group</option></select></label>
             <label>Your name<select id="person"><option value="">Choose your name</option></select></label>
         </div>
+        <p id="all-names-hint" class="hint" hidden>Showing everyone’s recs. Automatic updates only apply to rows matched to your verified Google account.</p>
         <label for="search">Search your rows</label><input id="search" type="search" placeholder="D number, campaign, client or supplier">
         <div class="view-controls">
             <div class="filter-column"><span class="control-label" id="show-by-label">Show by</span>
@@ -63,33 +131,92 @@
                 <select id="tracker-status" hidden><option value="any">Any</option><option value="outstanding">No</option><option value="reconciled">Yes</option></select>
             </div>
         </div>
-        <fieldset class="status-filter"><legend>Prisma status</legend><div class="status-chips">
+        <div class="status-filter-card" id="reccies-prisma-summary-target"><fieldset class="status-filter"><legend>Other filters</legend><div class="status-chips">
             <label><input type="checkbox" data-status="mismatch">Yes in sheet, not in Prisma</label>
-            <label><input type="checkbox" data-status="ready">Ready in Prisma</label>
+            <label><input type="checkbox" data-status="ready">Reconciled in Prisma</label>
             <label><input type="checkbox" data-status="review">Needs attention</label>
+            <label><input type="checkbox" data-status="other_location">Other location</label>
+            <label><input type="checkbox" id="filter-note-added" data-note-filter="added">Note added</label>
+            <label><input type="checkbox" id="filter-no-note" data-note-filter="missing">No note added</label>
         </div><p id="filter-hint" class="hint">Matches the tracker status AND any selected Prisma status. Nothing ticked means any Prisma status, including not checked. Uses your latest checks.</p>
-        <button id="clear-filters" type="button" class="filter-clear" hidden>Clear filters</button></fieldset>
+        <button id="clear-filters" type="button" class="filter-clear" hidden>Clear filters</button></fieldset></div>
     </section>
-    <div class="checkbar"><p id="summary" role="status" aria-live="polite">Connect a tracker to get started.</p><button id="check-rows" type="button" class="primary" aria-describedby="verification-scope" disabled>Verify Reccie Status</button></div>
-    <p id="verification-scope" class="hint">Verifies all rows matching your filters, including rows below “Show more”.</p>
+    <div class="checkbar"><p id="summary" role="status" aria-live="polite">Connect a tracker to get started.</p><div class="checkbar-verify-row"><button id="check-rows" type="button" class="primary" disabled>Verify Reccie Status</button><button id="stop-verify" type="button" class="stop-verify" hidden><span class="stop-icon" aria-hidden="true"></span><span>Stop</span></button><div id="reccies-auto-dock" class="reccies-auto-dock" hidden></div></div></div>
+    <div id="post-verify-banner" class="post-verify-banner" hidden>
+        <div class="post-verify-banner-inner">
+            <div class="post-verify-copy">
+                <strong id="post-verify-title"></strong>
+                <span class="post-verify-sub">Only includes rows marked No in the tracker and verified Reconciled in Prisma.</span>
+            </div>
+            <div class="post-verify-actions">
+                <button id="post-verify-mark" type="button"></button>
+                <button id="post-verify-dismiss" type="button" aria-label="Dismiss ready banner">×</button>
+            </div>
+        </div>
+    </div>
+    <div id="retry-failed-banner" class="retry-failed-banner" hidden>
+        <span id="retry-failed-summary"></span>
+        <button id="retry-failed-rows" type="button">Retry failed</button>
+    </div>
     <p id="message" role="status" aria-live="polite"></p>
+    <button id="reverify-all" type="button" class="reverify-all-btn" hidden>Re-verify all</button>
+    <p id="reccie-results-asof" class="reccie-asof" hidden></p>
+    <button id="refresh-tracker" type="button" class="refresh-tracker-inline" hidden>Refresh</button>
+    <div id="reccie-results-actions" class="reccie-results-actions">
+        <button id="open-all-campaigns" type="button" class="reccie-result-action" hidden>Open Campaigns</button>
+        <div id="export-controls" class="export-controls" hidden>
+            <button id="export-list" type="button" class="reccie-result-action" aria-haspopup="menu" aria-expanded="false">Export</button>
+            <div id="export-menu" class="reccie-export-menu" role="menu" hidden>
+                <button id="export-copy-list" type="button" role="menuitem"><strong>Copy campaign list</strong><span>Campaign - D numbers</span></button>
+                <button id="export-excel-file" type="button" role="menuitem"><strong>Export spreadsheet (.csv)</strong><span>Opens in Excel</span></button>
+            </div>
+        </div>
+        <div id="multi-select-controls" class="multi-select-controls" hidden>
+            <button id="select-ready-rows" type="button" class="multi-select-ready" hidden>Select ready</button>
+            <button id="toggle-multi-select" type="button" class="reccie-result-action" aria-pressed="false">Multi-select</button>
+        </div>
+    </div>
     <div id="rows" aria-label="Reccie rows"></div>
-    <p class="rule">Ready means Reconciled = Yes and Buy status = Successful for the report month. Checking does not mark the tracker as reccied; use Mark Yes in tracker to preview and confirm an update.</p>
-    <button id="last-tracker-save" type="button" hidden>Check last tracker save</button>
     <details id="debug"><summary>Debug</summary>
-        <button id="test-google-connection" type="button">Test Google connection</button>
-        <p class="hint">Private read-only test for Harry’s account. Checks Google identity from the extension background; does not read or update the tracker.</p>
-        <pre id="google-connection-result" role="status" aria-live="polite"></pre>
-        <button id="forget-report" type="button" class="quiet" aria-describedby="forget-hint">Clear saved report data</button>
-        <p id="forget-hint" class="hint">Clears this report’s saved rows, Prisma results, filters and timings from this Chrome profile. The Google Sheet, Prisma and Campaign History stay unchanged.</p>
-
-        <p id="debug-scope" class="hint">The normal verification button uses 8 workers. This slider changes only this debug run. Use the same filters and download each result before starting another run.</p>
-        <label for="debug-workers">Workers: <output id="debug-worker-count" for="debug-workers">8</output></label>
-        <input id="debug-workers" type="range" min="1" max="20" step="1" value="8">
-        <button id="debug-run" type="button" aria-describedby="verification-scope debug-scope" disabled>Run</button>
-        <details id="timing-details" hidden><summary>Verification timings</summary><p class="hint">Local diagnostics for the latest run. Request durations overlap when campaigns run concurrently. No timing data is sent elsewhere.</p><button id="download-timings" type="button" disabled>Download timings (.md)</button><pre id="timing-report"></pre></details>
+        <div class="debug-save-row">
+            <button id="last-tracker-save" type="button" aria-describedby="last-tracker-save-hint" hidden>Check last tracker save</button>
+            <p id="last-tracker-save-hint" class="hint">Checks the status of your last incomplete or interrupted tracker save without resending any edits.</p>
+        </div>
+        <div class="debug-section">
+            <button id="test-google-connection" type="button">Test Google connection</button>
+            <p class="hint">Read-only check of your signed-in Google identity. Does not read or edit the tracker.</p>
+            <pre id="google-connection-result" role="status" aria-live="polite"></pre>
+        </div>
+        <div class="debug-section">
+            <button id="forget-report" type="button" aria-describedby="forget-hint">Clear saved report data</button>
+            <p id="forget-hint" class="hint">Clears saved rows, Prisma results, filters, and timings from this Chrome profile only. The Google Sheet, Prisma, and Campaign History are untouched.</p>
+        </div>
+        <div class="debug-section">
+            <p id="debug-scope" class="hint">Normal verification uses 8 workers. Use this slider to test a different concurrency for one run.</p>
+            <label for="debug-workers">Workers: <output id="debug-worker-count" for="debug-workers">8</output></label>
+            <input id="debug-workers" type="range" min="1" max="20" step="1" value="8">
+            <button id="debug-run" type="button" aria-describedby="debug-scope" disabled>Run</button>
+        </div>
+        <details id="timing-details" hidden><summary>Verification timings</summary><p class="hint">Local diagnostics for the latest run (never sent externally). Concurrent requests overlap.</p><button id="download-timings" type="button" disabled>Download timings (.md)</button> <button id="copy-timings" type="button" disabled>Copy text</button><div id="copy-timings-status" role="status" class="hint"></div><pre id="timing-report"></pre></details>
     </details>
 </main>
-<script src="extension-page-gate.js" data-scripts="search-highlight.js,reccie-core.js,reccie-status.js,reccies-ui.js,reccie-writes-ui.js,reccies.js"></script>
+<div id="multi-select-bar" class="multi-select-bar" hidden>
+    <div class="multi-select-bar-info">
+        <strong id="multi-select-count">0 selected</strong>
+        <button id="multi-select-clear" type="button" class="multi-select-clear">Clear</button>
+    </div>
+    <div class="multi-select-bar-actions">
+        <button type="button" class="multi-select-preset" data-preset="Waiting on Supplier Spend">Waiting on Spend</button>
+        <button type="button" class="multi-select-preset" data-preset="Delivery Stats Issue/Query">Delivery Query</button>
+        <button id="multi-select-note" type="button">Note</button>
+        <button id="multi-select-mark" type="button" class="primary"></button>
+    </div>
+</div>
+<div id="status-option-tooltip" class="reccie-verification-tooltip" role="tooltip" hidden></div>
+<div id="verification-scope" class="reccie-verification-tooltip" role="tooltip" hidden>Checks rows matching your current filters, including rows below “Show more”.</div>
+<div id="reccies-toast" class="reccies-toast" role="status" aria-live="polite" hidden></div>
+<div id="reccies-auto-banner" class="reccies-auto-banner is-floating" role="button" tabindex="0" aria-live="polite" aria-expanded="false" hidden></div>
+<div id="reccies-activity-log" class="reccies-activity-log" role="dialog" aria-label="Auto-save activity log" hidden></div>
+<script src="extension-page-gate.js" data-scripts="features/confetti.js,build-info.js,reccie-writer-mode.js,search-highlight.js,reccie-core.js,reccie-status.js,reccies-ui.js,reccie-writes-ui.js,reccies.js"></script>
 </body>
 </html>

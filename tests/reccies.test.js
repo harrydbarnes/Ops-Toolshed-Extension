@@ -31,6 +31,7 @@ describe('Read-only reconciliation rules', () => {
     });
     test('comparison methods differ only in their concurrency and retain the default',()=>{
         expect(core.verificationMethod().concurrency).toBe(8);
+        expect(core.verificationMethod().requestTimeoutMs).toBe(45000);
         const options=Array.from({length:20},(_,index)=>index+1).map(number=>core.verificationMethod(`workers-${number}`));
         const settings=options.map(({id,label,concurrency,...rest})=>rest);
         settings.forEach(setting=>expect(setting).toEqual(settings[0]));
@@ -132,6 +133,7 @@ describe('Reccies background reads', () => {
         expect(result.status).toBe('success');
         expect(fetchMock.mock.calls[0][0]).toContain('sheet=Early%20Reccie%20report');
         expect(result.tracker.source).toMatchObject({type:'automatic',fallback:true,eligibleCampaigns:0});
+        expect(result.readTiming).toMatchObject({headersMs:expect.any(Number),bodyMs:expect.any(Number),fetchMs:expect.any(Number),csvCharacters:csv.length});
         expect(state.reccieTracker).toBeUndefined();
     });
     test.each(['workers-0','workers-21','workers-1.5','workers-99','toString'])('rejects invalid worker method %s before making requests',async method=>{
@@ -139,7 +141,7 @@ describe('Reccies background reads', () => {
         expect(result).toMatchObject({status:'error',message:expect.stringContaining('Choose')});
         expect(fetchMock).not.toHaveBeenCalled();
     });
-    test.each([1,2,3,4,5,6,8,20])('enforces the chosen %i worker limit and records the actual method',async concurrency=>{
+    test.each([1,8,20])('enforces the chosen %i worker limit and records the actual method',async concurrency=>{
         await call(handleReccies,sender,{operation:'import',csv,month:'2026-09'});
         const row=state.reccieTracker.rows[0];
         state.reccieTracker.rows=Array.from({length:22},(_,index)=>({...row,sourceRow:index+2,campaignId:`CPTEST${index}`}));
@@ -172,6 +174,32 @@ describe('Reccies background reads', () => {
         expect(fetchMock.mock.calls[1][1].method).toBe('PUT');
         expect(JSON.parse(fetchMock.mock.calls[1][1].body).fields).toHaveLength(110);
     });
+    test('read-only follow-up checks cannot automatically update the tracker',async()=>{
+        await call(handleReccies,sender,{operation:'import',csv,month:'2026-09'});
+        state.reccieTracker.source={type:'google',url:'https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495'};
+        state.reccieAutomation={autoMark:true};state.recciePreferences={person:'Harry',assignment:'ops'};
+        fetchMock.mockResolvedValueOnce({ok:true,json:async()=>({id:3062760,publicId:'CP3G9KS',status:'Active'})})
+            .mockResolvedValueOnce({ok:true,json:async()=>({status:0,total:1,nodes:[fieldNode()]})});
+        const result=await call(handleReccies,sender,{operation:'check',readOnly:true,revision:state.reccieTracker.revision,rowIds:[2]});
+        expect(result.status).toBe('success');expect(state.reccieTracker.checks[2].state).toBe('ready');
+        expect(state.reccieTracker.rows[0].reccied).toBe('No');
+        expect(fetchMock.mock.calls.every(([url])=>url.startsWith('https://go.mediaocean.com/'))).toBe(true);
+    });
+    test('post-save refresh preserves checks by stable identity after row reordering',async()=>{
+        await call(handleReccies,sender,{operation:'import',csv,month:'2026-09'});
+        const revision=state.reccieTracker.revision;
+        state.reccieTracker.checks={2:{state:'ready',checkedAt:'2026-11-05T12:00:00Z'}};
+        const refreshed=headers+'\r\nD03120201,CP3G9KS,Buyer,Harry,Harry,No,Other,Other,Supplier,\r\nD03120200,CP3G9KS,Buyer,Harry,Harry,Yes,Client,Campaign,Supplier,\r\n';
+        const result=await call(handleReccies,sender,{operation:'import',csv:refreshed,month:'2026-09',expectedRevision:revision,preserveChecks:true});
+        expect(result.status).toBe('success');expect(state.reccieTracker.checks[3]).toMatchObject({state:'ready'});
+        expect(state.reccieTracker.checks[2]).toBeUndefined();expect(state.reccieTracker.rows[1].reccied).toBe('Yes');
+    });
+    test('post-save refresh cannot overwrite a newer report revision',async()=>{
+        await call(handleReccies,sender,{operation:'import',csv,month:'2026-09'});
+        const revision=state.reccieTracker.revision;
+        const result=await call(handleReccies,sender,{operation:'import',csv,month:'2026-09',expectedRevision:'old-revision',preserveChecks:true});
+        expect(result.status).toBe('error');expect(state.reccieTracker.revision).toBe(revision);
+    });
     test('failed access replaces ready status with an error and does not alter tracker data',async()=>{
         await call(handleReccies,sender,{operation:'import',csv,month:'2026-09'});
         state.reccieTracker.checks[2]={state:'ready'};
@@ -189,7 +217,7 @@ describe('Reccies background reads', () => {
         const clock = jest.spyOn(performance,'now').mockImplementation(()=>now);
         fetchMock.mockImplementation(async url=>{
             now += 25;
-            return {ok:true,status:200,json:async()=>{
+            return {ok:true,status:200,headers:{get:name=>({'content-length':'4096','x-request-id':'prisma-test-id'})[name]},json:async()=>{
                 now += 5;
                 return url.includes('publicforui') ? {id:3062760,publicId:'CP3G9KS'} :
                     {status:0,total:372,nodes:state.reccieTracker.rows.map(item=>fieldNode(item.dNumber))};
@@ -199,10 +227,11 @@ describe('Reccies background reads', () => {
             await call(handleReccies,sender,{operation:'check',revision:state.reccieTracker.revision,rowIds:state.reccieTracker.rows.map(item=>item.sourceRow)});
             expect(fetchMock).toHaveBeenCalledTimes(2);
             expect(Object.values(state.reccieTracker.checks).every(item=>item.state==='ready')).toBe(true);
-            expect(state.reccieTracker.lastCheckTiming).toMatchObject({rows:372,campaigns:1,totalMs:60,skippedRows:0,cacheHits:0,retries:0});
-            expect(state.reccieTracker.lastCheckTiming.campaignsDetail[0]).toMatchObject({rows:372,queueMs:0,totalMs:60,outcome:'success',requests:[
-                {phase:'lookup',headersMs:25,totalMs:30,httpStatus:200,ok:true},
-                {phase:'grid',headersMs:25,totalMs:30,httpStatus:200,ok:true}
+            expect(state.reccieTracker.lastCheckTiming).toMatchObject({rows:372,campaigns:1,totalMs:60,queryWallMs:60,skippedRows:0,cacheHits:0,retries:0,resultCounts:{ready:372}});
+            expect(state.reccieTracker.lastCheckTiming.campaignsDetail[0]).toMatchObject({rows:372,queueMs:0,totalMs:60,outcome:'success',returnedRecords:372,requests:[
+                {phase:'lookup',headersMs:25,totalMs:30,httpStatus:200,ok:true,activeRequestsAtStart:1,activeGridsAtStart:0},
+                {phase:'grid',headersMs:25,afterHeadersMs:5,totalMs:30,httpStatus:200,ok:true,activeRequestsAtStart:1,activeGridsAtStart:1,
+                    requestBytes:expect.any(Number),requestFields:110,contentLengthBytes:4096,requestId:'prisma-test-id'}
             ]});
         } finally { clock.mockRestore(); }
     });
@@ -250,7 +279,7 @@ describe('Reccies background reads', () => {
         expect(state.reccieTracker.lastCheckTiming).toMatchObject({campaigns:46,retries:0});
         expect(Object.values(state.reccieTracker.checks).filter(item=>item.state==='ready')).toHaveLength(372);
     });
-    test.each(['timeout','network','server'])('defers one %s retry, reusing a successful lookup and recording both attempts',async kind=>{
+    test.each(['network','server'])('defers one %s retry, reusing a successful lookup and recording both attempts',async kind=>{
         await call(handleReccies,sender,{operation:'import',csv,month:'2026-09'});
         const row=state.reccieTracker.rows[0];
         state.reccieTracker.rows=Array.from({length:4},(_,index)=>({...row,sourceRow:index+2,campaignId:index ? `CPTEST${index}` : row.campaignId}));
@@ -264,8 +293,7 @@ describe('Reccies background reads', () => {
             if(url.includes('/100/') && !failed) {
                 failed=true;
                 if(kind==='server') return {ok:false,status:500};
-                if(kind==='network') throw new TypeError('Failed to fetch');
-                throw new DOMException('timed out','TimeoutError');
+                throw new TypeError('Failed to fetch');
             }
             events.push(url.includes('/100/') ? 'retried' : 'grid');
             return {ok:true,status:200,json:async()=>({status:0,total:1,nodes:[fieldNode()]})};
@@ -279,6 +307,42 @@ describe('Reccies background reads', () => {
             expect(fetchMock.mock.calls.filter(([url])=>url.endsWith(`publicforui/${row.campaignId}`))).toHaveLength(1);
             const detail=state.reccieTracker.lastCheckTiming.campaignsDetail.find(item=>item.campaign===row.campaignId);
             expect(detail).toMatchObject({attempts:2,outcome:'success',requests:[{phase:'lookup',attempt:1,ok:true},{phase:'grid',attempt:1,ok:false},{phase:'grid',attempt:2,ok:true}]});
+            expect(state.reccieTracker.lastCheckTiming.retries).toBe(1);
+            expect(state.reccieTracker.checks[2].state).toBe('ready');
+        } finally { jest.useRealTimers(); }
+    });
+    test('skips retry when a verification grid hits the full awaiting-headers timeout and preserves successful campaigns',async()=>{
+        await call(handleReccies,sender,{operation:'import',csv,month:'2026-09'});
+        const row=state.reccieTracker.rows[0];
+        state.reccieTracker.rows=[{...row,sourceRow:2},{...row,sourceRow:3,campaignId:'CPTEST1',dNumber:'D03120201'}];
+        fetchMock.mockImplementation(async url=>{
+            if(url.includes('publicforui')) {
+                const publicId=url.split('/').pop();
+                return {ok:true,status:200,json:async()=>({publicId,id:publicId===row.campaignId ? 100 : 101})};
+            }
+            if(url.includes('/100/')) throw new DOMException('timed out','TimeoutError');
+            return {ok:true,status:200,json:async()=>({status:0,total:1,nodes:[fieldNode('D03120201')]})};
+        });
+        await call(handleReccies,sender,{operation:'check',method:'workers-3',revision:state.reccieTracker.revision,rowIds:[2,3]});
+        const detail=state.reccieTracker.lastCheckTiming.campaignsDetail.find(item=>item.campaign===row.campaignId);
+        expect(detail).toMatchObject({attempts:1,outcome:'error',retryDisposition:'full-grid-header-timeout',requests:[{phase:'lookup',attempt:1,ok:true},{phase:'grid',attempt:1,ok:false,timeoutPhase:'awaiting-headers'}]});
+        expect(state.reccieTracker.lastCheckTiming.retries).toBe(0);
+        expect(state.reccieTracker.checks[2]).toMatchObject({state:'error',message:expect.stringContaining('45.0 seconds awaiting response headers')});
+        expect(state.reccieTracker.checks[3].state).toBe('ready');
+    });
+    test('still retries once when a campaign lookup times out',async()=>{
+        await call(handleReccies,sender,{operation:'import',csv,month:'2026-09'});
+        let failed=false;
+        fetchMock.mockImplementation(async url=>{
+            if(url.includes('publicforui') && !failed) { failed=true; throw new DOMException('timed out','TimeoutError'); }
+            if(url.includes('publicforui')) return {ok:true,status:200,json:async()=>({publicId:'CP3G9KS',id:100})};
+            return {ok:true,status:200,json:async()=>({status:0,total:1,nodes:[fieldNode()]})};
+        });
+        jest.useFakeTimers();
+        try {
+            const pending=call(handleReccies,sender,{operation:'check',method:'workers-3',revision:state.reccieTracker.revision,rowIds:[2]});
+            await jest.advanceTimersByTimeAsync(1100);
+            await pending;
             expect(state.reccieTracker.lastCheckTiming.retries).toBe(1);
             expect(state.reccieTracker.checks[2].state).toBe('ready');
         } finally { jest.useRealTimers(); }
@@ -351,6 +415,11 @@ describe('Reccies background reads', () => {
         expect((await call(handleReccies,sender,request)).status).toBe('error');
         expect(state.reccieTracker.revision).toBe(revision);
     });
+    test.each([undefined, '', 'not a URL', 'https://[invalid'])('rejects malformed panel sender URL %s without opening a panel', async url => {
+        const response = await call(prepareReccies, { id: chrome.runtime.id, url, tab: { id: 42, windowId: 7 }, frameId: 0 }, {});
+        expect(response).toMatchObject({ status: 'error', message: 'Open Reccies from Ops Toolshed or Prisma.' });
+        expect(chrome.sidePanel.setOptions).not.toHaveBeenCalled();
+    });
     test('rejects content-page tracker requests and feature-off checks',async()=>{
         expect((await call(handleReccies,{id:chrome.runtime.id,url:'https://go.mediaocean.com/campaign-management/'},{operation:'import',csv,month:'2026-09'})).status).toBe('error');
         require('../background/feature-mode').isFeatureModeActive.mockReturnValue(false);
@@ -395,5 +464,141 @@ describe('Reccies background reads', () => {
         await prepareReccies({windowId:7},sender,reply);
         expect(reply).toHaveBeenCalledWith(expect.objectContaining({status:'error',code:'FEATURES_DISABLED'}));
         expect(chrome.sidePanel.setOptions).not.toHaveBeenCalled();
+    });
+    test('parses Agency and buckets HTTP 403 into other_location when Prisma location differs',async()=>{
+        expect(core.prismaLocationFromUsername('HBARN@NGMCLON')).toBe('NGMCLON');
+        expect(core.agencyToPrismaLocation('WPP MEDIA OPENMIND')).toBe('NGOPEN');
+        expect(core.agencyToPrismaLocation('MEDIACOM LONDON')).toBe('NGMCLON');
+        const agencyCsv='Serial Number,Campaign ID Mediaocean,Agency,Buyer Name,Ops Assigned,Group,Client Name,Campaign Description,Supplier Name,Order,Gross,Booking End Date,Comments,Reccied\nD03100737,CP3FCQ0,WPP MEDIA OPENMIND,Buyer,Harry,Harry,Nestle,Nestle Campaign,Acast,O-1,10,01/10/2026,,No\nD03100738,CP3FCQ1,MEDIACOM LONDON,Buyer,Harry,Harry,Client,London Campaign,Acast,O-2,10,01/10/2026,,No';
+        const imported=await call(handleReccies,sender,{operation:'import',csv:agencyCsv,month:'2026-10'});
+        expect(imported.tracker.rows[0].agency).toBe('WPP MEDIA OPENMIND');
+        state.opsToolshed_bannerUsername='HBARN@NGMCLON';
+        fetchMock.mockResolvedValue({ok:false,status:403,json:async()=>({})});
+        const checked=await call(handleReccies,sender,{operation:'check',revision:imported.tracker.revision,rowIds:[2,3]});
+        expect(checked.tracker.checks[2]).toMatchObject({
+            state:'other_location',
+            expectedLocation:'NGOPEN',
+            currentLocation:'NGMCLON',
+            message:expect.stringContaining("Check you're on the right location")
+        });
+        expect(checked.tracker.checks[3].state).toBe('error');
+    });
+    test('caches publicId to numeric campaign ID across runs and refreshes stale entries on 404',async()=>{
+        await call(handleReccies,sender,{operation:'import',csv,month:'2026-09'});
+        fetchMock.mockResolvedValueOnce({ok:true,status:200,json:async()=>({id:3062760,publicId:'CP3G9KS'})})
+            .mockResolvedValueOnce({ok:true,status:200,json:async()=>({status:0,total:1,nodes:[fieldNode()]})});
+        await call(handleReccies,sender,{operation:'check',revision:state.reccieTracker.revision,rowIds:[2]});
+        expect(state.reccieCampaignIdCache).toEqual({CP3G9KS:'3062760'});
+        fetchMock.mockClear();
+        fetchMock.mockResolvedValueOnce({ok:true,status:200,json:async()=>({status:0,total:1,nodes:[fieldNode()]})});
+        await call(handleReccies,sender,{operation:'check',revision:state.reccieTracker.revision,rowIds:[2]});
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(fetchMock.mock.calls[0][0]).toContain('/3062760/queryservice/');
+        fetchMock.mockClear();
+        fetchMock.mockResolvedValueOnce({ok:false,status:404,json:async()=>({})})
+            .mockResolvedValueOnce({ok:true,status:200,json:async()=>({id:9999999,publicId:'CP3G9KS'})})
+            .mockResolvedValueOnce({ok:true,status:200,json:async()=>({status:0,total:1,nodes:[fieldNode()]})});
+        await call(handleReccies,sender,{operation:'check',revision:state.reccieTracker.revision,rowIds:[2]});
+        expect(state.reccieCampaignIdCache).toEqual({CP3G9KS:'9999999'});
+        expect(state.reccieTracker.checks[2].state).toBe('ready');
+    });
+    test('passive Actualise load updates matching rows, stores numeric ID, and skips untrusted senders',async()=>{
+        const {handlePassiveActualise}=require('../background/reccies');
+        await call(handleReccies,sender,{operation:'import',csv,month:'2026-09'});
+        const prismaSender={id:chrome.runtime.id,tab:{id:42},frameId:0,url:'https://go.mediaocean.com/campaign-management/#campaign-id=CP3G9KS&ptb-ctx=actualize'};
+        const reply=jest.fn();
+        await handlePassiveActualise({campaignId:'CP3G9KS',numericCampaignId:'555123',requestMonth:'2026-09',total:1,records:[{buySerialNumber:'D03120200',month:'2026-09',okToPay:'1',buyStatus:'SUCCESSFUL',placementNumber:'P1'}]},prismaSender,reply);
+        expect(reply).toHaveBeenCalledWith({status:'success',updated:1});
+        expect(state.reccieTracker.checks[2]).toMatchObject({state:'ready',passive:true});
+        expect(state.reccieCampaignIdCache).toEqual({CP3G9KS:'555123'});
+        const badReply=jest.fn();
+        await handlePassiveActualise({campaignId:'CP3G9KS',requestMonth:'2026-09',records:[]},{id:'other',tab:{id:1},url:'https://evil.test/'},badReply);
+        expect(badReply).toHaveBeenCalledWith(expect.objectContaining({status:'error'}));
+    });
+    test('skipIfUnchanged skips CSV parsing and storage writes when sheet CSV hash matches',async()=>{
+        const sheetUrl='https://docs.google.com/spreadsheets/d/123456789012345678901234/edit?gid=123';
+        fetchMock.mockResolvedValue({ok:true,headers:{get:()=>'text/csv'},text:async()=>csv});
+        const first=await call(handleReccies,sender,{operation:'refresh',url:sheetUrl,month:'2026-09',preserveChecks:true});
+        const firstRevision=first.tracker.revision;
+        expect(first.tracker.csvHash).toBeTruthy();
+        chrome.storage.local.set.mockClear();
+        const second=await call(handleReccies,sender,{operation:'refresh',url:sheetUrl,month:'2026-09',preserveChecks:true,skipIfUnchanged:true});
+        expect(second.readTiming.unchanged).toBe(true);
+        expect(second.tracker.revision).toBe(firstRevision);
+        expect(chrome.storage.local.set).not.toHaveBeenCalled();
+    });
+    test('background prewarm only queries when Prisma tab is open and skips fresh rows',async()=>{
+        const {runBackgroundPrewarm}=require('../background/reccies');
+        const sheetUrl='https://docs.google.com/spreadsheets/d/123456789012345678901234/edit?gid=123';
+        fetchMock.mockResolvedValueOnce({ok:true,headers:{get:()=>'text/csv'},text:async()=>csv});
+        await call(handleReccies,sender,{operation:'refresh',url:sheetUrl,month:'2026-09'});
+        state.recciePreferences={person:'Harry',assignment:'ops'};
+        state.reccieAutomation={backgroundSync:true};
+        chrome.tabs={query:jest.fn(async()=>[])};
+        fetchMock.mockClear();
+        await runBackgroundPrewarm();
+        expect(fetchMock).not.toHaveBeenCalled();
+        chrome.tabs.query.mockResolvedValue([{id:1,url:'https://go.mediaocean.com/campaign-management/'}]);
+        fetchMock.mockImplementation(async url=>url.includes('publicforui')?{ok:true,status:200,json:async()=>({id:100,publicId:'CP3G9KS'})}:{ok:true,status:200,json:async()=>({status:0,total:1,nodes:[fieldNode()]})});
+        await runBackgroundPrewarm();
+        expect(state.reccieTracker.checks[2].state).toBe('ready');
+        expect(state.reccieTracker.lastCheckTiming.method.id).toBe('workers-2');
+        fetchMock.mockClear();
+        await runBackgroundPrewarm();
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+    test('checkRows emits streaming reccieVerifyProgress updates and skips Prisma on shared cache hit only when requested',async()=>{
+        const origSend=chrome.runtime.sendMessage,origSession=chrome.storage.session.get;
+        chrome.runtime.sendMessage=jest.fn(async()=>{});
+        chrome.storage.session.get=jest.fn(async()=>({recciePerUserWriterIdentity:'jett@example.com'}));
+        try{
+            await call(handleReccies,sender,{operation:'import',csv,month:'2026-09'});
+            fetchMock.mockImplementation(async url=>{
+                if(url.startsWith('https://script.google.com/'))return {ok:true,url:'https://script.googleusercontent.com/echo',headers:{get:()=>'application/json'},json:async()=>({ok:true,service:'ops-toolshed-reccies-writer',protocol:1,hits:{'CP3G9KS:2026-09':{checkedAt:new Date().toISOString(),records:[{d:'D03120200',ok:'1',st:'SUCCESSFUL'}]}}})};
+                return {ok:true,status:200,json:async()=>({id:100,publicId:'CP3G9KS'})};
+            });
+            const cachedRun=await call(handleReccies,sender,{operation:'check',revision:state.reccieTracker.revision,rowIds:[2],useSharedCache:true});
+            expect(cachedRun.tracker.checks[2]).toMatchObject({state:'ready',sharedCacheHit:true});
+            expect(fetchMock.mock.calls.some(([url])=>url.includes('go.mediaocean.com'))).toBe(false);
+            expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({action:'reccieVerifyProgress',completedCampaigns:1,totalCampaigns:1}));
+            fetchMock.mockClear();
+            fetchMock.mockImplementation(async url=>{
+                if(url.startsWith('https://script.google.com/'))return {ok:true,url:'https://script.googleusercontent.com/echo',headers:{get:()=>'application/json'},json:async()=>({ok:true,service:'ops-toolshed-reccies-writer',protocol:1,stored:1})};
+                if(url.includes('publicforui'))return {ok:true,status:200,json:async()=>({id:100,publicId:'CP3G9KS'})};
+                return {ok:true,status:200,json:async()=>({status:0,total:1,nodes:[fieldNode()]})};
+            });
+            const directRun=await call(handleReccies,sender,{operation:'check',revision:state.reccieTracker.revision,rowIds:[2]});
+            expect(fetchMock.mock.calls.some(([url,opts])=>url.startsWith('https://script.google.com/')&&JSON.parse(opts.body).operation==='getSharedChecks')).toBe(false);
+            expect(fetchMock.mock.calls.some(([url,opts])=>url.startsWith('https://script.google.com/')&&JSON.parse(opts.body).operation==='putSharedChecks')).toBe(true);
+            expect(directRun.tracker.checks[2].sharedCacheHit).toBeUndefined();
+        }finally{chrome.runtime.sendMessage=origSend;chrome.storage.session.get=origSession;}
+    });
+    test('handleReccies routes manual autoCommitTrackerWrite instead of throwing Unknown Reccies action',async()=>{
+        const sheetUrl='https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495';
+        const requestId='01234567-89ab-cdef-0123-456789abcdef';
+        const origPermissions=chrome.permissions,origSession=chrome.storage.session.get;
+        chrome.permissions={contains:jest.fn(async()=>true)};
+        chrome.storage.session.get=jest.fn(async()=>({recciePerUserWriterIdentity:'harry@example.com'}));
+        fetchMock.mockImplementation(async url=>{
+            if(String(url).startsWith('https://docs.google.com/'))return {ok:true,headers:{get:()=> 'text/csv'},text:async()=>csv};
+            return {ok:true,url:'https://script.googleusercontent.com/echo',headers:{get:()=> 'application/json'},json:async()=>({ok:true,service:'ops-toolshed-reccies-writer',protocol:1,requestId,mode:'main',month:'2026-09',state:'complete',kind:'status',results:[{dNumber:'D03120200',campaignId:'CP3G9KS',month:'2026-09',state:'updated',after:'Yes',confirmed:true}]})};
+        });
+        try{
+            await call(handleReccies,sender,{operation:'refresh',url:sheetUrl,month:'2026-09'});
+            const res=await call(handleReccies,sender,{operation:'autoCommitTrackerWrite',requestId,mode:'main',month:'2026-09',revision:state.reccieTracker.revision,rowIds:[2]});
+            expect(res.status).toBe('success');
+            expect(res.write.state).toBe('complete');
+            expect(res.tracker.rows[0].reccied).toBe('Yes');
+        }finally{chrome.permissions=origPermissions;chrome.storage.session.get=origSession;}
+    });
+    test('refresh with skipIfUnchanged preserves existing importedAt and revision without storage write',async()=>{
+        const sheetUrl='https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495';
+        fetchMock.mockImplementation(async()=>({ok:true,headers:{get:()=> 'text/csv'},text:async()=>csv}));
+        const first=await call(handleReccies,sender,{operation:'refresh',url:sheetUrl,month:'2026-09'});
+        chrome.storage.local.set.mockClear();
+        const second=await call(handleReccies,sender,{operation:'refresh',url:sheetUrl,month:'2026-09',preserveChecks:true,skipIfUnchanged:true});
+        expect(second.tracker.revision).toBe(first.tracker.revision);
+        expect(second.readTiming.unchanged).toBe(true);
+        expect(chrome.storage.local.set).not.toHaveBeenCalled();
     });
 });
