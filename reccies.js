@@ -8,6 +8,7 @@
     let pendingTrackerSave = false, postVerifyBannerVisible = false, multiSelectMode = false;
     let pendingTrackerSnapshot = null, dismissedAutoBannerAt = '';
     let teamBreakdownMinimised = false, teamBreakdownExpanded = false, instantBannerOverride = null, lastSheetCheckAt = 0;
+    let lastTrackerProgressMode = '';
     const selectedSourceRows = new Set();
     const exitMultiSelect = () => { multiSelectMode = false; selectedSourceRows.clear(); };
     const readyToMarkRows = () => shownRows().filter(row => !row.issue && row.reccied.trim().toLowerCase() !== 'yes' && tracker?.checks?.[row.sourceRow]?.state === 'ready');
@@ -473,6 +474,7 @@
         const selected = $('person').value;
         if (!enabled || !tracker?.rows?.length) {
             container.hidden = true;
+            container.classList.remove('is-minimised');
             container.replaceChildren();
             return { showingTeamTotal: false };
         }
@@ -496,6 +498,7 @@
         const groups = [...groupsMap.values()].sort((a, b) => (b.no - a.no) || a.name.localeCompare(b.name));
         if (!groups.length) {
             container.hidden = true;
+            container.classList.remove('is-minimised');
             container.replaceChildren();
             return { showingTeamTotal: false };
         }
@@ -505,8 +508,20 @@
         const unitLabel = role === 'group' ? 'groups' : 'people';
 
         container.hidden = false;
-        const head = document.createElement('div');
-        head.className = 'reccie-team-head';
+        let head = container.querySelector(':scope > .reccie-team-head');
+        let body = container.querySelector(':scope > .reccie-team-body');
+        let bodyInner = body?.querySelector(':scope > .reccie-team-body-inner');
+        if (!head || !body || !bodyInner) {
+            head = document.createElement('div');
+            head.className = 'reccie-team-head';
+            body = document.createElement('div');
+            body.className = 'reccie-team-body';
+            bodyInner = document.createElement('div');
+            bodyInner.className = 'reccie-team-body-inner';
+            body.append(bodyInner);
+            container.replaceChildren(head, body);
+        }
+
         const titleWrap = document.createElement('span');
         const strong = document.createElement('span');
         strong.textContent = 'Team breakdown ';
@@ -518,13 +533,9 @@
         toggleBtn.type = 'button';
         toggleBtn.className = 'reccie-team-toggle';
         toggleBtn.textContent = teamBreakdownMinimised ? 'Show' : 'Minimise';
+        toggleBtn.setAttribute('aria-expanded', String(!teamBreakdownMinimised));
         toggleBtn.addEventListener('click', () => { teamBreakdownMinimised = !teamBreakdownMinimised; renderProgressBars(); });
-        head.append(titleWrap, toggleBtn);
-
-        if (teamBreakdownMinimised) {
-            container.replaceChildren(head);
-            return { showingTeamTotal: false };
-        }
+        head.replaceChildren(titleWrap, toggleBtn);
 
         let visible = teamBreakdownExpanded ? groups : groups.slice(0, 3);
         const selectedKey = selected?.toLocaleLowerCase();
@@ -540,6 +551,7 @@
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = `reccie-team-row${active ? ' is-active' : ''}`;
+            btn.disabled = teamBreakdownMinimised;
             const top = document.createElement('div');
             top.className = 'reccie-team-row-top';
             const nameSpan = document.createElement('span');
@@ -579,17 +591,20 @@
             rowsWrap.append(btn);
         });
 
-        const nodes = [head, rowsWrap];
+        const innerNodes = [rowsWrap];
         if (groups.length > 3) {
             const expand = document.createElement('button');
             expand.type = 'button';
             expand.className = 'reccie-team-expand';
+            expand.disabled = teamBreakdownMinimised;
             expand.textContent = teamBreakdownExpanded ? 'Show top 3' : `Show all ${groups.length} ${unitLabel}`;
             expand.addEventListener('click', () => { teamBreakdownExpanded = !teamBreakdownExpanded; renderProgressBars(); });
-            nodes.push(expand);
+            innerNodes.push(expand);
         }
-        container.replaceChildren(...nodes);
-        return { showingTeamTotal: true, yes: teamYes, total: teamTotal };
+        bodyInner.replaceChildren(...innerNodes);
+        body.setAttribute('aria-hidden', String(teamBreakdownMinimised));
+        container.classList.toggle('is-minimised', teamBreakdownMinimised);
+        return teamBreakdownMinimised ? { showingTeamTotal: false } : { showingTeamTotal: true, yes: teamYes, total: teamTotal };
     }
     function renderProgressBars() {
         const panel = $('reccie-progress');
@@ -606,8 +621,18 @@
         $('reccie-time-progress').value = elapsed;
         $('reccie-time-progress-label').textContent = `${elapsed.toFixed(1).replace(/\.0$/, '')} / 5 working days · ${Math.round(elapsed/5*100)}%`;
         $('reccie-time-progress').setAttribute('aria-valuetext', `${elapsed.toFixed(1).replace(/\.0$/, '')} of 5 working days elapsed`);
-        if ($('reccie-tracker-progress-title')) {
-            $('reccie-tracker-progress-title').textContent = breakdown.showingTeamTotal ? 'Team progress' : 'Tracker progress';
+        const progressMode = breakdown.showingTeamTotal ? 'team' : 'tracker';
+        const modeChanged = Boolean(lastTrackerProgressMode && lastTrackerProgressMode !== progressMode);
+        lastTrackerProgressMode = progressMode;
+        const titleEl = $('reccie-tracker-progress-title');
+        if (titleEl) {
+            titleEl.textContent = breakdown.showingTeamTotal ? 'Team progress' : 'Tracker progress';
+            const metric = titleEl.closest('.reccie-progress-metric');
+            if (modeChanged && metric) {
+                metric.classList.remove('is-swapping');
+                void metric.offsetWidth;
+                metric.classList.add('is-swapping');
+            }
         }
         const trackerProgress = $('reccie-tracker-progress');
         trackerProgress.max = Math.max(1, totalCount);
