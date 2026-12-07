@@ -1709,11 +1709,13 @@ test('Setup & Person collapses on working days 2-5, opens on day 1 and after day
   const doc=day3.win.document,toggle=doc.getElementById('reccies-setup-toggle');
   expect(doc.documentElement.classList.contains('is-setup-collapsed')).toBe(true);
   expect(toggle.hidden).toBe(false);
-  expect(toggle.textContent).toBe('Setup & Person ▾');
+  expect(toggle.textContent).toBe('Setup & Person');
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
   expect(doc.getElementById('reccies-toast').hidden).toBe(true);
   toggle.click();
   expect(doc.documentElement.classList.contains('is-setup-collapsed')).toBe(false);
-  expect(toggle.textContent).toBe('Setup & Person ▴');
+  expect(toggle.textContent).toBe('Setup & Person');
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
   expect(doc.getElementById('assignment-fields').closest('.reccies-person-card')).not.toBeNull();
   expect(doc.getElementById('assignment-fields').closest('#reccies-filter-body')).toBeNull();
  }finally{day3.dom.window.close();}
@@ -2022,5 +2024,16 @@ test('clicking the auto-save pill opens the activity log, filters by D number, a
   expect(banner.hidden).toBe(false);
   expect(banner.classList.contains('is-complete')).toBe(true);
   expect(banner.textContent).toContain('Confirmed 1 D number Yes in tracker');
+
+  getData().reccieTeamWorkloadEnabled=true;
+  doc.getElementById('show-team-workload').checked=true;
+  doc.getElementById('show-team-workload').dispatchEvent(new win.Event('change'));await flush();
+  const doneEl=doc.querySelector('.reccie-team-done');
+  expect(doneEl).not.toBeNull();
+  expect(doneEl.textContent).toContain('Done');
+  expect(doneEl.classList.contains('is-celebrating')).toBe(true);
+  expect(getData().reccieDoneCelebrated['2026-09:ops:harry']).toBe(true);
+  doc.getElementById('show-by').dispatchEvent(new win.Event('change'));await flush();
+  expect(doc.querySelector('.reccie-team-done')?.classList.contains('is-celebrating')).toBe(false);
  }finally{dom.window.close();}
 });

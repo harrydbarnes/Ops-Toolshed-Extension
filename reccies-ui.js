@@ -17,7 +17,7 @@
         setupOpen = Boolean(open);
         root.classList.toggle('is-setup-collapsed', enabled() && !setupOpen);
         setupToggle.hidden = !enabled();
-        setupToggle.textContent = setupOpen ? 'Setup & Person ▴' : 'Setup & Person ▾';
+        setupToggle.textContent = 'Setup & Person';
         setupToggle.setAttribute('aria-expanded', String(setupOpen));
     }
     setupToggle.addEventListener('click', () => setSetupOpen(!setupOpen));

@@ -65,8 +65,11 @@ html[data-reccies-ui=v2] .reccie-progress progress{height:7px;border-radius:8px}
 html[data-reccies-ui=v2] #reccie-time-progress::-webkit-progress-value{background:#89909a}
 html[data-reccies-ui=v2] #reccie-time-progress::-moz-progress-bar{background:#89909a}
 html[data-reccies-ui=v2] .reccie-progress-context{border-top:1px solid var(--rec-line);margin:4px -14px 0;padding:8px 14px;font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-html[data-reccies-ui=v2] .reccies-setup-toggle{border:0;background:transparent;padding:0;min-height:0;color:var(--rec-pink);font-size:12px;font-weight:600;cursor:pointer;margin-left:auto}
+html[data-reccies-ui=v2] .reccies-setup-toggle{border:0;background:transparent;padding:0;min-height:0;color:var(--rec-pink);font-size:12px;font-weight:600;cursor:pointer;margin-left:auto;display:inline-flex;align-items:center;gap:4px}
 html[data-reccies-ui=v2] .reccies-setup-toggle:hover{text-decoration:underline}
+html[data-reccies-ui=v2] :is(.reccies-setup-toggle,#reccies-filter-toggle)::after{content:'';width:12px;height:12px;flex:none;background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none'%3E%3Cpath d='M3.5 5.25L7 8.75L10.5 5.25' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none'%3E%3Cpath d='M3.5 5.25L7 8.75L10.5 5.25' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat;transition:transform 200ms cubic-bezier(.22,1,.36,1)}
+html[data-reccies-ui=v2] :is(.reccies-setup-toggle,#reccies-filter-toggle)[aria-expanded=true]::after{transform:rotate(180deg)}
+@media(prefers-reduced-motion:reduce){html[data-reccies-ui=v2] :is(.reccies-setup-toggle,#reccies-filter-toggle)::after{transition:none}}
 html[data-reccies-ui=v2].is-setup-collapsed .reccies-source-card,
 html[data-reccies-ui=v2].is-setup-collapsed .reccies-settings-card,
 html[data-reccies-ui=v2].is-setup-collapsed .reccies-person-card,
@@ -186,9 +189,7 @@ html[data-reccies-ui=v2] .v2-campaign-metadata a{margin-left:auto;white-space:no
 html[data-reccies-ui=v2] .tracker-dialog-close{min-height:32px;color:#b42332;border:0;background:transparent}
 html[data-reccies-ui=v2] .reccies-filter-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
 html[data-reccies-ui=v2] .reccies-filter-heading strong{font-size:14px}
-html[data-reccies-ui=v2] :is(#reccies-filter-toggle,.reccies-filter-summary button){border:0;background:transparent;color:var(--rec-pink);font-size:13px;padding:4px 6px;min-height:32px}
-html[data-reccies-ui=v2] #reccies-filter-toggle[aria-expanded=true]::after{content:' ↑'}
-html[data-reccies-ui=v2] #reccies-filter-toggle[aria-expanded=false]::after{content:' ↓'}
+html[data-reccies-ui=v2] :is(#reccies-filter-toggle,.reccies-filter-summary button){border:0;background:transparent;color:var(--rec-pink);font-size:13px;padding:4px 6px;min-height:32px;display:inline-flex;align-items:center;gap:4px}
 html[data-reccies-ui=v2] .reccies-filter-summary:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;background:#f5f6f7;border:1px solid var(--rec-line);border-radius:6px;padding:8px 10px;font-size:13px;overflow-wrap:anywhere}
 html[data-reccies-ui=v2] .reccies-filter-summary span{flex:1 1 180px;min-width:0}
 /* Unified compact section cards, keeping filter controls in their existing disclosure. */

@@ -10,6 +10,7 @@
     let teamBreakdownMinimised = false, teamBreakdownExpanded = false, instantBannerOverride = null, lastSheetCheckAt = 0;
     let lastTrackerProgressMode = '';
     let activityLog = [], autoBannerNotice = null, autoBannerMerged = false, autoDockRafId = null;
+    let doneCelebrated = {};
     const selectedSourceRows = new Set();
     const exitMultiSelect = () => { multiSelectMode = false; selectedSourceRows.clear(); };
     const readyToMarkRows = () => shownRows().filter(row => !row.issue && row.reccied.trim().toLowerCase() !== 'yes' && tracker?.checks?.[row.sourceRow]?.state === 'ready');
@@ -549,7 +550,9 @@
         strong.textContent = 'Team breakdown ';
         const meta = document.createElement('span');
         meta.className = 'reccie-team-head-meta';
-        meta.textContent = `· ${teamNo} left across ${groups.length} ${groups.length === 1 ? (role === 'group' ? 'group' : 'person') : unitLabel}`;
+        meta.textContent = teamNo === 0
+            ? `· All done across ${groups.length} ${groups.length === 1 ? (role === 'group' ? 'group' : 'person') : unitLabel}`
+            : `· ${teamNo} left across ${groups.length} ${groups.length === 1 ? (role === 'group' ? 'group' : 'person') : unitLabel}`;
         titleWrap.append(strong, meta);
         const chevron = document.createElement('span');
         chevron.className = 'reccie-team-chevron';
@@ -620,7 +623,25 @@
                 stats.append(readyPill);
             }
             const leftStrong = document.createElement('strong');
-            leftStrong.textContent = `${item.no} left`;
+            if (item.no === 0 && item.total > 0) {
+                leftStrong.className = 'reccie-team-done';
+                const reportMonth = tracker?.month || $('report-month').value || '';
+                const doneKey = reportMonth && role ? `${reportMonth}:${role}:${item.name.toLocaleLowerCase()}` : '';
+                if (doneKey && !doneCelebrated[doneKey]) {
+                    doneCelebrated[doneKey] = true;
+                    chrome.storage.local.set({ reccieDoneCelebrated: doneCelebrated }).catch(() => {});
+                    leftStrong.classList.add('is-celebrating');
+                }
+                const doneLabel = document.createElement('span');
+                doneLabel.textContent = 'Done';
+                const party = document.createElement('span');
+                party.className = 'reccie-team-party';
+                party.setAttribute('aria-hidden', 'true');
+                party.textContent = '🎉';
+                leftStrong.append(doneLabel, party);
+            } else {
+                leftStrong.textContent = `${item.no} left`;
+            }
             stats.append(leftStrong);
             top.append(lead, stats);
             const barRow = document.createElement('div');
@@ -2213,9 +2234,10 @@
     }
     (async () => {
         try {
-            const stored = await chrome.storage.local.get(['reccieTracker','recciePreferences','reccieLastRunTiming','reccieProgressBarsEnabled','reccieTeamWorkloadEnabled','reccieMonthConfirmed','reccieViewMode','reccieAutomation','reccieSetupTipMonth']);
+            const stored = await chrome.storage.local.get(['reccieTracker','recciePreferences','reccieLastRunTiming','reccieProgressBarsEnabled','reccieTeamWorkloadEnabled','reccieDoneCelebrated','reccieMonthConfirmed','reccieViewMode','reccieAutomation','reccieSetupTipMonth']);
             syncAutomationInputs(stored.reccieAutomation || {});
             tracker = stored.reccieTracker || null;
+            if (stored.reccieDoneCelebrated && typeof stored.reccieDoneCelebrated === 'object') doneCelebrated = { ...stored.reccieDoneCelebrated };
             $('show-progress-bars').checked = stored.reccieProgressBarsEnabled !== false;
             if ($('show-team-workload')) $('show-team-workload').checked = stored.reccieTeamWorkloadEnabled === true;
 
