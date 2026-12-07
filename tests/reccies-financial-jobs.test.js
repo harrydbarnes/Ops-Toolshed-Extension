@@ -163,6 +163,29 @@ describe('financial verification jobs',()=>{
         await runReccieAlarm({name:RECCIE_ALARM+'receipt:done'});
         expect(state['reccieAutoReceipt:done']).toBeUndefined();expect(dispatchTrackerWrite).toHaveBeenCalledTimes(1);
     });
+    test('retries scheduled financial job when tracker lock returns BUSY_TRY_AGAIN',async()=>{
+        jest.useFakeTimers({now:new Date('2026-09-15T10:00:00Z')});
+        try{
+            setupCheck([record('P3FLH1P','D03120200')]);
+            state.reccieAutomation={afterFinancial:true,autoMark:true};
+            const busyError=Object.assign(Error('Another tracker save is running. Wait a moment, then try again.'),{code:'BUSY_TRY_AGAIN'});
+            dispatchTrackerWrite.mockRejectedValue(busyError);
+            await schedule();
+            const firstRun=runDue();
+            await jest.runAllTimersAsync();
+            await firstRun;
+            expect(state.reccieFinancialJobs['CP3G9KS:2026-09'].attempts).toBe(1);
+            expect(state.reccieAutomationLastRun).toMatchObject({state:'scheduled',campaignId:'CP3G9KS',months:['2026-09']});
+            expect(Object.keys(state).filter(k=>k.startsWith('reccieAutoReceipt:'))).toEqual([]);
+
+            dispatchTrackerWrite.mockResolvedValue({write:{state:'complete',results:[{state:'updated',confirmed:true}]}});
+            const secondRun=runDue();
+            await jest.runAllTimersAsync();
+            await secondRun;
+            expect(state.reccieFinancialJobs).toEqual({});
+            expect(state.reccieAutomationLastRun).toMatchObject({state:'complete',campaignId:'CP3G9KS'});
+        }finally{jest.useRealTimers();}
+    });
 });
 test('retry policy distinguishes processing and temporary errors from access, mismatches and unreconciled lines',()=>{
     const {retryableReccieCheck}=require('../background/reccies');

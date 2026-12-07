@@ -944,7 +944,7 @@ export async function runReccieAlarm(alarm){
             message:pending?`${checked} D numbers checked; ${pending} save receipt awaiting confirmation.`:`${checked} D numbers checked${attention?`; ${attention} need attention`:''}.`,
             ...missingNotice
         }});
-    }catch(error){retry=/timeout|timed out|network|fetch|\b50[0234]\b/i.test(error.message);await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),kind:'financial',campaignId:job.campaignId,state:'error',message:error.message}});}
+    }catch(error){retry=error.code==='BUSY_TRY_AGAIN'||/timeout|timed out|network|fetch|\b50[0234]\b|another tracker save is running|BUSY_TRY_AGAIN/i.test(error.message);await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),kind:'financial',campaignId:job.campaignId,state:'error',message:error.message}});}
     finally{
         if(retry&&(job.attempts||0)<2){
             const delay=(job.attempts||0)===0?15000:45000;

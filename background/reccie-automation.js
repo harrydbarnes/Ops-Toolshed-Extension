@@ -89,27 +89,42 @@ export async function autoMarkVerified(tracker,request,context){
             };
             const remaining=eligible.slice(offset+100).map(({dNumber,campaignId,month})=>({dNumber,campaignId,month}));
             const writeMeta={financial:!!request.financial,...(cover?{cover}:{}),remaining};
-            requestId=crypto.randomUUID();
-            await saveAutoReceipt(requestId,mode,request.month,writeMeta);
-            await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),state:'saving',mode,month:request.month,rowIds:rows.map(r=>r.sourceRow),message:`Saving ${rows.length} D numbers; ${eligible.length-offset-rows.length} remaining.`}});
             let result;
-            try{
-                result=await dispatchTrackerWrite({operation:'autoCommitTrackerWrite',requestId,mode,month:request.month,revision:current.revision,rowIds:rows.map(r=>r.sourceRow),...(assignToMe?{assignToMe:true}:{}),...(clearComments?{clearComments:true}:{})},{...context,automatic:true,beforeCommit});
-            }catch(failure){
-                if(failure.code==='INVALID_REQUEST'||failure.message==='INVALID_REQUEST'){
-                    await clearAutoReceipt(requestId);
-                    requestId=undefined;
-                    const preview=await dispatchTrackerWrite({operation:'previewTrackerWrite',mode,month:request.month,revision:current.revision,rowIds:rows.map(r=>r.sourceRow),...(assignToMe?{assignToMe:true}:{}),...(clearComments?{clearComments:true}:{})},{...context,automatic:true});
-                    requestId=preview.write.requestId;await assertOptIn();
-                    await saveAutoReceipt(requestId,mode,request.month,writeMeta);
-                    try{result=await dispatchTrackerWrite({operation:'commitTrackerWrite',mode,month:request.month,revision:current.revision,requestId},{...context,automatic:true,beforeCommit});}
-                    catch(commitFailure){
-                        if(commitFailure.code!=='TRANSPORT_UNCERTAIN')throw commitFailure;
-                        result=await dispatchTrackerWrite({operation:'trackerWriteStatus',mode,month:request.month,requestId},context);
+            for(let busyAttempt=0;;busyAttempt++){
+                requestId=crypto.randomUUID();
+                await saveAutoReceipt(requestId,mode,request.month,writeMeta);
+                await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),state:'saving',mode,month:request.month,rowIds:rows.map(r=>r.sourceRow),message:`Saving ${rows.length} D numbers; ${eligible.length-offset-rows.length} remaining.`}});
+                try{
+                    result=await dispatchTrackerWrite({operation:'autoCommitTrackerWrite',requestId,mode,month:request.month,revision:current.revision,rowIds:rows.map(r=>r.sourceRow),...(assignToMe?{assignToMe:true}:{}),...(clearComments?{clearComments:true}:{})},{...context,automatic:true,beforeCommit});
+                    break;
+                }catch(failure){
+                    if(failure.code==='BUSY_TRY_AGAIN'){
+                        await clearAutoReceipt(requestId);
+                        requestId=undefined;
+                        if(busyAttempt<2){
+                            await new Promise(resolve=>setTimeout(resolve,2000));
+                            await assertOptIn();
+                            continue;
+                        }
+                        throw failure;
                     }
-                }else if(failure.code==='TRANSPORT_UNCERTAIN'){
-                    result=await dispatchTrackerWrite({operation:'trackerWriteStatus',mode,month:request.month,requestId},context);
-                }else{throw failure;}
+                    if(failure.code==='INVALID_REQUEST'||failure.message==='INVALID_REQUEST'){
+                        await clearAutoReceipt(requestId);
+                        requestId=undefined;
+                        const preview=await dispatchTrackerWrite({operation:'previewTrackerWrite',mode,month:request.month,revision:current.revision,rowIds:rows.map(r=>r.sourceRow),...(assignToMe?{assignToMe:true}:{}),...(clearComments?{clearComments:true}:{})},{...context,automatic:true});
+                        requestId=preview.write.requestId;await assertOptIn();
+                        await saveAutoReceipt(requestId,mode,request.month,writeMeta);
+                        try{result=await dispatchTrackerWrite({operation:'commitTrackerWrite',mode,month:request.month,revision:current.revision,requestId},{...context,automatic:true,beforeCommit});}
+                        catch(commitFailure){
+                            if(commitFailure.code!=='TRANSPORT_UNCERTAIN')throw commitFailure;
+                            result=await dispatchTrackerWrite({operation:'trackerWriteStatus',mode,month:request.month,requestId},context);
+                        }
+                        break;
+                    }else if(failure.code==='TRANSPORT_UNCERTAIN'){
+                        result=await dispatchTrackerWrite({operation:'trackerWriteStatus',mode,month:request.month,requestId},context);
+                        break;
+                    }else{throw failure;}
+                }
             }
             if(result.tracker)current=result.tracker;
             if(result.write.state!=='complete'){pending++;break;}

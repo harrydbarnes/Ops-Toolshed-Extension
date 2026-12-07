@@ -126,6 +126,30 @@ describe('automatic tracker updates',()=>{
         const result=await run();expect(result.lastAutoUpdate.pending).toBe(1);expect(dispatchTrackerWrite.mock.calls.map(([r])=>r.operation)).toEqual(['autoCommitTrackerWrite','trackerWriteStatus']);
     });
     test('assignment matching requires a selected person and supported role',()=>{expect(assigned({ops:'Harry'},{person:'harry',assignment:'any'})).toBe(true);expect(assigned({ops:'Harry'},{assignment:'ops'})).toBe(false);expect(assigned({ops:'Harry'},{person:'__all__',assignment:'ops'})).toBe(false);});
+    test('retries BUSY_TRY_AGAIN and clears unused receipts without marking pending',async()=>{
+        jest.useFakeTimers({now:new Date('2026-09-15T10:00:00Z')});
+        try{
+            tracker.checks[2].checkedAt=new Date().toISOString();
+            const busyError=Object.assign(Error('Another tracker save is running. Wait a moment, then try again.'),{code:'BUSY_TRY_AGAIN'});
+            dispatchTrackerWrite
+                .mockRejectedValueOnce(busyError)
+                .mockResolvedValueOnce({tracker,write:{state:'complete',results:[{state:'updated',confirmed:true}]}});
+            const retryPromise=run();
+            await jest.runAllTimersAsync();
+            const recovered=await retryPromise;
+            expect(dispatchTrackerWrite).toHaveBeenCalledTimes(2);
+            expect(recovered.lastAutoUpdate).toMatchObject({saved:1,pending:0,error:''});
+            expect(Object.keys(state).filter(k=>k.startsWith('reccieAutoReceipt:'))).toEqual([]);
+
+            dispatchTrackerWrite.mockReset().mockRejectedValue(busyError);
+            const exhaustedPromise=run();
+            await jest.runAllTimersAsync();
+            const exhausted=await exhaustedPromise;
+            expect(dispatchTrackerWrite).toHaveBeenCalledTimes(3);
+            expect(exhausted.lastAutoUpdate).toMatchObject({saved:0,pending:0,error:busyError.message});
+            expect(Object.keys(state).filter(k=>k.startsWith('reccieAutoReceipt:'))).toEqual([]);
+        }finally{jest.useRealTimers();}
+    });
     test('verifiedCoverAccount restores missing session identity via passive connection check',async()=>{
         const {verifiedCoverAccount}=require('../background/reccie-automation');
         chrome.storage.local.get=jest.fn(async()=>({reccieConfirmedWriterIdentity:'harry@example.com'}));
