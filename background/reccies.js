@@ -1,6 +1,6 @@
 import '../reccie-core.js';
 import { testReccieGoogleConnection } from './reccie-connection-probe.js';
-import {autoMarkVerified,assigned,assignmentPrefs,verifiedCoverAccount,RECCIE_ALARM,clearAutoReceipt} from './reccie-automation.js';
+import {autoMarkVerified,assigned,assignmentPrefs,verifiedCoverAccount,RECCIE_ALARM,clearAutoReceipt,appendReccieActivity} from './reccie-automation.js';
 import { dispatchTrackerWrite, getSharedChecks, putSharedChecks } from './reccie-writes.js';
 import { buildReccieQuery } from './reccie-query.js';
 import { isFeatureModeActive } from './feature-mode.js';
@@ -572,12 +572,16 @@ export async function handleReccies(request, sender, sendResponse) {
         else if (request.operation === 'clear') {
             const key=core.trackerKey(request.mode,request.month);
             await queueWrite(async()=>{
-                const saved=await chrome.storage.local.get([key,'reccieWriterTimings']);
+                const saved=await chrome.storage.local.get([key,'reccieWriterTimings','reccieActivityLog']);
                 const month = request.month || saved[key]?.month;
                 await chrome.storage.local.remove([key,`${key}:${month}`, request.mode && request.mode!=='main' ? `${key}:preferences` : 'recciePreferences', request.mode && request.mode!=='main' ? `${key}:timing` : 'reccieLastRunTiming']);
                 if (Array.isArray(saved.reccieWriterTimings)) {
                     const retained = saved.reccieWriterTimings.filter(timing => timing.month !== month || timing.mode !== (request.mode || 'main'));
                     if (retained.length !== saved.reccieWriterTimings.length) await chrome.storage.local.set({reccieWriterTimings:retained});
+                }
+                if (Array.isArray(saved.reccieActivityLog)) {
+                    const retained = saved.reccieActivityLog.filter(entry => entry.month !== month || entry.mode !== (request.mode || 'main'));
+                    if (retained.length !== saved.reccieActivityLog.length) await chrome.storage.local.set({reccieActivityLog:retained});
                 }
             });
         }
@@ -874,9 +878,14 @@ export async function runReccieAlarm(alarm){
                         }
                     }
                     if(!ranNextBatch)await clearPendingAuto();
+                    await appendReccieActivity({trigger:'Receipt recovery',mode:saved.mode,month:saved.month,dNumbers:(result.write.results||[]).map(r=>r.dNumber),status:'Confirmed complete',tone:'green',detail:'Receipt confirmed tracker update finished.'});
                     await clearAutoReceipt(requestId);return;
                 }
-                if(result.write.state==='not_started'){await clearPendingAuto();await clearAutoReceipt(requestId);return;}
+                if(result.write.state==='not_started'){
+                    await clearPendingAuto();
+                    await appendReccieActivity({trigger:'Receipt recovery',mode:saved.mode,month:saved.month,status:'Not started',tone:'amber',detail:'Server confirmed save never started; cleared pending notice.'});
+                    await clearAutoReceipt(requestId);return;
+                }
             }catch(error){await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),kind:'receipt',state:'error',message:error.message}});}
             saved.attempts++;saved.due=Date.now()+60000;
             await chrome.storage.local.set({[key]:saved});
@@ -884,6 +893,7 @@ export async function runReccieAlarm(alarm){
             else {
                 const msg='Save recovery stopped after three checks. Check the save result before another update.';
                 await clearPendingAuto(msg);
+                await appendReccieActivity({trigger:'Receipt recovery',mode:saved.mode,month:saved.month,status:'Needs attention',tone:'amber',detail:msg});
                 await chrome.storage.local.set({reccieAutomationLastRun:{at:new Date().toISOString(),state:'attention',message:msg}});
             }
         }

@@ -9,13 +9,32 @@
     let pendingTrackerSnapshot = null, dismissedAutoBannerAt = '';
     let teamBreakdownMinimised = false, teamBreakdownExpanded = false, instantBannerOverride = null, lastSheetCheckAt = 0;
     let lastTrackerProgressMode = '';
+    let activityLog = [], autoBannerNotice = null, autoBannerMerged = false, autoDockRafId = null;
     const selectedSourceRows = new Set();
     const exitMultiSelect = () => { multiSelectMode = false; selectedSourceRows.clear(); };
     const readyToMarkRows = () => shownRows().filter(row => !row.issue && row.reccied.trim().toLowerCase() !== 'yes' && tracker?.checks?.[row.sourceRow]?.state === 'ready');
     const manualWrites = window.reccieManualWrites?.create({
         context:()=>({tracker,mode,month:$('report-month').value,person:$('person').value}),busy:()=>busy,setBusy,message,
         updated:(saved,context)=>{if(mode===context.mode&&$('report-month').value===context.month){tracker=saved;render();}},
-        onInstantSave:state=>{instantBannerOverride=state;renderAutoSaveBanner();}
+        onInstantSave:state=>{
+            instantBannerOverride=state;
+            if(state&&['complete','error'].includes(state.state)){
+                const entry={
+                    at:state.at||new Date().toISOString(),
+                    trigger:'Manual Mark Yes',
+                    mode,
+                    month:$('report-month').value,
+                    campaignId:state.campaignId||'',
+                    dNumbers:Array.isArray(state.dNumbers)?state.dNumbers.slice(0,20):[],
+                    status:state.state==='complete'?'Saved Yes':'Needs review',
+                    tone:state.state==='complete'?'green':'amber',
+                    detail:state.text||''
+                };
+                activityLog=[entry,...activityLog].slice(0,30);
+                chrome.storage.local.set({reccieActivityLog:activityLog}).catch(()=>{});
+            }
+            renderAutoSaveBanner();
+        }
     });
     const observed = () => tracker?.source?.type === 'automatic' || mode === 'automatic';
     const storageKey = suffix => mode === 'main' ? (suffix === 'preferences' ? 'recciePreferences' : 'reccieLastRunTiming') : `${core.trackerKey(mode, $('report-month').value)}:${suffix}`;
@@ -1563,86 +1582,463 @@
         if (currentAutomationResult.month && currentAutomationResult.month !== $('report-month').value) return new Set();
         return new Set(Array.isArray(currentAutomationResult.rowIds) ? currentAutomationResult.rowIds : []);
     }
-    function renderAutoSaveBanner() {
-        const banner = $('reccies-auto-banner');
-        if (!banner) return;
+    function createAutoIcon(kind) {
+        const icon = document.createElement('span');
+        icon.className = 'reccies-auto-icon';
+        icon.setAttribute('aria-hidden', 'true');
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('viewBox', '0 0 16 16');
+        svg.setAttribute('fill', 'none');
+        const ring = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        ring.setAttribute('cx', '8');
+        ring.setAttribute('cy', '8');
+        ring.setAttribute('r', '6.2');
+        ring.setAttribute('stroke', 'currentColor');
+        ring.setAttribute('stroke-opacity', '0.28');
+        ring.setAttribute('stroke-width', '1.8');
+        svg.append(ring);
+        if (kind === 'check') {
+            const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            path.setAttribute('d', 'M5.1 8.2L7.1 10.2L11 5.9');
+            path.setAttribute('stroke', 'currentColor');
+            path.setAttribute('stroke-width', '1.8');
+            path.setAttribute('stroke-linecap', 'round');
+            path.setAttribute('stroke-linejoin', 'round');
+            svg.append(path);
+        } else {
+            const stem = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            stem.setAttribute('d', 'M8 4.8v3.7');
+            stem.setAttribute('stroke', 'currentColor');
+            stem.setAttribute('stroke-width', '1.8');
+            stem.setAttribute('stroke-linecap', 'round');
+            const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+            dot.setAttribute('cx', '8');
+            dot.setAttribute('cy', '11.1');
+            dot.setAttribute('r', '0.95');
+            dot.setAttribute('fill', 'currentColor');
+            svg.append(stem, dot);
+        }
+        icon.append(svg);
+        return icon;
+    }
+    function resolveAutoBannerNotice() {
         const instantSaving = instantBannerOverride?.state === 'saving';
         if (isAutoSavingNow() || instantSaving) {
-            const rowCount = !instantSaving && Array.isArray(currentAutomationResult?.rowIds) ? currentAutomationResult.rowIds.length : 0;
-            const wrap = document.createElement('span');
-            wrap.className = 'reccies-auto-content';
-            const spinner = document.createElement('span');
-            spinner.className = 'reccies-auto-spinner';
-            spinner.setAttribute('aria-hidden', 'true');
-            const label = document.createElement('span');
-            label.className = 'reccies-auto-text';
-            label.textContent = instantSaving
+            const rowCount = !instantSaving && Array.isArray(currentAutomationResult?.rowIds) ? currentAutomationResult.rowIds.length : (Number(instantBannerOverride?.count) || 0);
+            const fullText = instantSaving
                 ? (instantBannerOverride.text || 'Saving to the tracker...')
                 : (rowCount ? `Auto-saving ${rowCount} ${rowCount === 1 ? 'D number' : 'D numbers'}...` : (currentAutomationResult.message || 'Auto-saving to the tracker...'));
-            wrap.append(spinner, label);
-            banner.className = 'reccies-auto-banner is-saving';
-            banner.replaceChildren(wrap);
-            banner.hidden = false;
-            return;
+            const dockText = rowCount ? `Saving ${rowCount}...` : 'Saving...';
+            const rowsMap = new Map((tracker?.rows || []).map(r => [r.sourceRow, r.dNumber]));
+            const dNumbers = instantSaving
+                ? (Array.isArray(instantBannerOverride?.dNumbers) ? instantBannerOverride.dNumbers : [])
+                : (Array.isArray(currentAutomationResult?.rowIds) ? currentAutomationResult.rowIds.map(id => rowsMap.get(id)).filter(Boolean).slice(0, 20) : []);
+            return {
+                at: (instantSaving ? instantBannerOverride.at : currentAutomationResult?.at) || new Date().toISOString(),
+                kind: 'saving',
+                tone: 'pink',
+                fullText,
+                dockText,
+                dismissible: false,
+                trigger: instantSaving ? 'Manual Mark Yes' : 'Automatic save',
+                campaignId: currentAutomationResult?.campaignId || '',
+                dNumbers,
+                status: 'Saving...',
+                detail: fullText
+            };
         }
         const candidates = [];
         const lastAuto = tracker?.lastAutoUpdate;
         if (lastAuto?.at && (lastAuto.saved > 0 || lastAuto.pending > 0 || lastAuto.error)) {
-            candidates.push({ at: lastAuto.at, kind: (lastAuto.error || lastAuto.pending > 0) ? 'error' : 'complete', text: lastAuto.error || (lastAuto.pending > 0 ? 'Auto-save is still pending confirmation.' : `Auto-saved ${lastAuto.saved} ${lastAuto.saved === 1 ? 'D number' : 'D numbers'} to Yes`) });
+            const isErr = Boolean(lastAuto.error || lastAuto.pending > 0);
+            const fullText = lastAuto.error || (lastAuto.pending > 0 ? 'Auto-save is still pending confirmation.' : `Auto-saved ${lastAuto.saved} ${lastAuto.saved === 1 ? 'D number' : 'D numbers'} to Yes`);
+            const dockText = lastAuto.error ? 'Needs attention' : lastAuto.pending > 0 ? 'Pending save' : (lastAuto.saved ? `${lastAuto.saved} saved Yes` : 'Saved Yes');
+            candidates.push({
+                at: lastAuto.at,
+                kind: isErr ? 'error' : 'complete',
+                tone: isErr ? 'amber' : 'green',
+                fullText,
+                dockText,
+                dismissible: true,
+                trigger: 'Automatic update',
+                campaignId: lastAuto.campaignId || '',
+                dNumbers: Array.isArray(lastAuto.dNumbers) ? lastAuto.dNumbers : [],
+                status: lastAuto.error ? 'Update failed' : lastAuto.pending > 0 ? 'Pending confirmation' : `Saved ${lastAuto.saved} Yes`,
+                detail: fullText
+            });
         }
         if (currentAutomationResult?.at && currentAutomationResult.state === 'error') {
-            candidates.push({ at: currentAutomationResult.at, kind: 'error', text: currentAutomationResult.message || 'Auto-save encountered an error.' });
+            const msg = currentAutomationResult.message || 'Auto-save encountered an error.';
+            candidates.push({
+                at: currentAutomationResult.at,
+                kind: 'error',
+                tone: 'amber',
+                fullText: msg,
+                dockText: 'Needs attention',
+                dismissible: true,
+                trigger: 'Background check',
+                campaignId: currentAutomationResult.campaignId || '',
+                dNumbers: [],
+                status: 'Needs attention',
+                detail: msg
+            });
         }
         if (instantBannerOverride?.at && ['complete', 'error'].includes(instantBannerOverride.state)) {
-            candidates.push({ at: instantBannerOverride.at, kind: instantBannerOverride.state === 'error' ? 'error' : 'complete', text: instantBannerOverride.text });
+            const isErr = instantBannerOverride.state === 'error';
+            const savedCount = Number(instantBannerOverride.saved) || 0;
+            candidates.push({
+                at: instantBannerOverride.at,
+                kind: isErr ? 'error' : 'complete',
+                tone: isErr ? 'amber' : 'green',
+                fullText: instantBannerOverride.text,
+                dockText: isErr ? 'Needs attention' : (savedCount ? `${savedCount} saved Yes` : 'Saved Yes'),
+                dismissible: true,
+                trigger: 'Manual Mark Yes',
+                campaignId: instantBannerOverride.campaignId || '',
+                dNumbers: Array.isArray(instantBannerOverride.dNumbers) ? instantBannerOverride.dNumbers : [],
+                status: isErr ? 'Needs review' : 'Saved Yes',
+                detail: instantBannerOverride.text
+            });
         }
         candidates.sort((a, b) => String(b.at).localeCompare(String(a.at)));
         const notice = candidates[0] || null;
-        if (!notice || notice.at === dismissedAutoBannerAt) {
-            banner.hidden = true;
-            banner.className = 'reccies-auto-banner';
-            banner.replaceChildren();
-            return;
-        }
+        if (!notice || notice.at === dismissedAutoBannerAt) return null;
+        return notice;
+    }
+    function applyAutoBannerNodes(banner, notice, merged) {
         const content = document.createElement('span');
         content.className = 'reccies-auto-content';
-        if (notice.kind === 'complete') {
-            const tick = document.createElement('span');
-            tick.className = 'reccies-auto-tick';
-            tick.setAttribute('aria-hidden', 'true');
-            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-            svg.setAttribute('width', '11');
-            svg.setAttribute('height', '11');
-            svg.setAttribute('viewBox', '0 0 12 12');
-            svg.setAttribute('fill', 'none');
-            const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-            path.setAttribute('d', 'M2.5 6.2L5 8.7L9.5 3.5');
-            path.setAttribute('stroke', 'currentColor');
-            path.setAttribute('stroke-width', '2');
-            path.setAttribute('stroke-linecap', 'round');
-            path.setAttribute('stroke-linejoin', 'round');
-            svg.append(path);
-            tick.append(svg);
-            content.append(tick);
+        if (notice.kind === 'saving') {
+            const spinner = document.createElement('span');
+            spinner.className = 'reccies-auto-spinner';
+            spinner.setAttribute('aria-hidden', 'true');
+            content.append(spinner);
+        } else {
+            content.append(createAutoIcon(notice.kind === 'error' ? 'alert' : 'check'));
         }
         const textEl = document.createElement('span');
         textEl.className = 'reccies-auto-text';
-        textEl.textContent = notice.text;
+        textEl.textContent = merged ? notice.dockText : notice.fullText;
         content.append(textEl);
-        const dismiss = document.createElement('button');
-        dismiss.type = 'button';
-        dismiss.className = 'reccies-auto-dismiss';
-        dismiss.setAttribute('aria-label', 'Dismiss auto-save notice');
-        dismiss.textContent = '×';
-        dismiss.addEventListener('click', () => {
-            dismissedAutoBannerAt = notice.at;
+        if (notice.dismissible) {
+            const dismiss = document.createElement('button');
+            dismiss.type = 'button';
+            dismiss.className = 'reccies-auto-dismiss';
+            dismiss.setAttribute('aria-label', 'Dismiss auto-save notice');
+            dismiss.textContent = '×';
+            dismiss.addEventListener('click', event => {
+                event.stopPropagation();
+                dismissedAutoBannerAt = notice.at;
+                autoBannerNotice = null;
+                cancelAutoDockFlight();
+                autoBannerMerged = false;
+                $('reccies-auto-dock')?.closest('.checkbar-verify-row')?.classList.remove('is-merged');
+                if ($('reccies-auto-dock')) { $('reccies-auto-dock').hidden = true; $('reccies-auto-dock').style.width = ''; }
+                document.body.append(banner);
+                banner.hidden = true;
+                banner.className = 'reccies-auto-banner is-floating';
+                banner.replaceChildren();
+                closeActivityLog();
+            });
+            banner.replaceChildren(content, dismiss);
+        } else {
+            banner.replaceChildren(content);
+        }
+        const cls = notice.kind === 'saving' ? 'is-saving' : notice.kind === 'error' ? 'is-error' : 'is-complete';
+        banner.className = `reccies-auto-banner ${merged ? 'is-merged' : 'is-floating'} ${cls}`;
+        banner.style.left = banner.style.top = banner.style.width = banner.style.height = banner.style.borderRadius = banner.style.borderLeftWidth = banner.style.boxShadow = '';
+    }
+    function cancelAutoDockFlight() {
+        if (autoDockRafId !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(autoDockRafId);
+        }
+        autoDockRafId = null;
+    }
+    function shouldAutoBannerMerge() {
+        const banner = $('reccies-auto-banner');
+        const checkBtn = $('check-rows');
+        const verifyRow = checkBtn?.closest('.checkbar-verify-row');
+        const dock = $('reccies-auto-dock');
+        const stopBtn = $('stop-verify');
+        if (!banner || banner.hidden || !verifyRow || !dock || (stopBtn && !stopBtn.hidden)) return false;
+        const rect = verifyRow.getBoundingClientRect();
+        if (!rect || rect.height <= 0 || !window.innerHeight) return false;
+        const topThreshold = autoBannerMerged ? 4 : 16;
+        const bottomThreshold = autoBannerMerged ? window.innerHeight - 10 : window.innerHeight - 54;
+        return rect.top >= topThreshold && rect.bottom <= bottomThreshold;
+    }
+    function syncAutoBannerDock(animate = false) {
+        const banner = $('reccies-auto-banner');
+        const dock = $('reccies-auto-dock');
+        const verifyRow = $('check-rows')?.closest('.checkbar-verify-row');
+        if (!banner || !dock || !verifyRow || !autoBannerNotice || banner.hidden) return;
+        const nextMerged = shouldAutoBannerMerge();
+        if (nextMerged === autoBannerMerged && !autoDockRafId) return;
+        const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+        const canAnimate = animate && !reduceMotion && typeof requestAnimationFrame === 'function';
+        const firstRect = banner.getBoundingClientRect();
+        cancelAutoDockFlight();
+        autoBannerMerged = nextMerged;
+
+        if (!canAnimate || !firstRect || firstRect.height <= 0) {
+            if (autoBannerMerged) {
+                verifyRow.classList.add('is-merged');
+                dock.hidden = false;
+                dock.style.width = '';
+                applyAutoBannerNodes(banner, autoBannerNotice, true);
+                dock.append(banner);
+            } else {
+                verifyRow.classList.remove('is-merged');
+                dock.hidden = true;
+                dock.style.width = '';
+                applyAutoBannerNodes(banner, autoBannerNotice, false);
+                document.body.append(banner);
+            }
+            if (!$('reccies-activity-log')?.hidden) positionActivityLog();
+            return;
+        }
+
+        const duration = 240;
+        const lerp = (a, b, t) => a + (b - a) * t;
+        const ease = t => 1 - Math.pow(1 - t, 4);
+        const startLeft = firstRect.left, startTop = firstRect.top, startWidth = firstRect.width, startHeight = firstRect.height;
+
+        if (autoBannerMerged) {
+            verifyRow.classList.add('is-merged');
+            dock.hidden = false;
+            dock.style.width = '';
+            applyAutoBannerNodes(banner, autoBannerNotice, true);
+            dock.append(banner);
+            const targetWidth = banner.getBoundingClientRect().width;
+            banner.className = `reccies-auto-banner is-flying ${autoBannerNotice.kind === 'saving' ? 'is-saving' : autoBannerNotice.kind === 'error' ? 'is-error' : 'is-complete'}`;
+            document.body.append(banner);
+            dock.style.width = '0px';
+
+            const startTime = performance.now();
+            const step = now => {
+                const raw = Math.min(1, (now - startTime) / duration);
+                const e = ease(raw);
+                dock.style.width = `${e * targetWidth}px`;
+                const curRow = verifyRow.getBoundingClientRect();
+                const rLeft = lerp(6, 0, e);
+                banner.style.left = `${lerp(startLeft, curRow.right - targetWidth, e)}px`;
+                banner.style.top = `${lerp(startTop, curRow.top, e)}px`;
+                banner.style.width = `${lerp(startWidth, targetWidth, e)}px`;
+                banner.style.height = `${lerp(startHeight, curRow.height, e)}px`;
+                banner.style.borderRadius = `${rLeft}px 6px 6px ${rLeft}px`;
+                banner.style.borderLeftWidth = `${lerp(1, 0, e)}px`;
+                if (raw < 1) {
+                    autoDockRafId = requestAnimationFrame(step);
+                } else {
+                    autoDockRafId = null;
+                    if (autoBannerMerged && autoBannerNotice) {
+                        dock.style.width = '';
+                        applyAutoBannerNodes(banner, autoBannerNotice, true);
+                        dock.append(banner);
+                        if (!$('reccies-activity-log')?.hidden) positionActivityLog();
+                    }
+                }
+            };
+            autoDockRafId = requestAnimationFrame(step);
+        } else {
+            verifyRow.classList.remove('is-merged');
+            dock.hidden = true;
+            dock.style.width = '';
+            applyAutoBannerNodes(banner, autoBannerNotice, false);
+            document.body.append(banner);
+            const endRect = banner.getBoundingClientRect();
+            const initialRowTop = verifyRow.getBoundingClientRect().top;
+            dock.hidden = false;
+            dock.style.width = `${startWidth}px`;
+            banner.className = `reccies-auto-banner is-flying ${autoBannerNotice.kind === 'saving' ? 'is-saving' : autoBannerNotice.kind === 'error' ? 'is-error' : 'is-complete'}`;
+
+            const startTime = performance.now();
+            const step = now => {
+                const raw = Math.min(1, (now - startTime) / duration);
+                const e = ease(raw);
+                dock.style.width = `${(1 - e) * startWidth}px`;
+                const trackedStartTop = startTop + (verifyRow.getBoundingClientRect().top - initialRowTop);
+                const rLeft = lerp(0, 6, e);
+                banner.style.left = `${lerp(startLeft, endRect.left, e)}px`;
+                banner.style.top = `${lerp(trackedStartTop, endRect.top, e)}px`;
+                banner.style.width = `${lerp(startWidth, endRect.width, e)}px`;
+                banner.style.height = `${lerp(startHeight, endRect.height, e)}px`;
+                banner.style.borderRadius = `${rLeft}px 6px 6px ${rLeft}px`;
+                banner.style.borderLeftWidth = `${lerp(0, 1, e)}px`;
+                if (raw < 1) {
+                    autoDockRafId = requestAnimationFrame(step);
+                } else {
+                    autoDockRafId = null;
+                    if (!autoBannerMerged && autoBannerNotice) {
+                        dock.hidden = true;
+                        dock.style.width = '';
+                        applyAutoBannerNodes(banner, autoBannerNotice, false);
+                        document.body.append(banner);
+                        if (!$('reccies-activity-log')?.hidden) positionActivityLog();
+                    }
+                }
+            };
+            autoDockRafId = requestAnimationFrame(step);
+        }
+    }
+    function buildActivityItem(item, highlight) {
+        const card = document.createElement('div');
+        const tone = ['pink', 'green', 'amber'].includes(item.tone) ? item.tone : 'pink';
+        card.className = `reccies-activity-item${highlight ? ` is-${tone}` : ''}`;
+        const top = document.createElement('div');
+        top.className = 'reccies-activity-top';
+        const dList = Array.isArray(item.dNumbers) ? item.dNumbers.filter(Boolean) : [];
+        const title = document.createElement('span');
+        title.className = 'reccies-activity-title';
+        title.textContent = dList.length ? dList.join(', ') : (item.campaignId || item.trigger || 'Tracker update');
+        const badge = document.createElement('span');
+        badge.className = `reccies-activity-badge is-${tone}`;
+        badge.textContent = item.status || 'Updated';
+        top.append(title, badge);
+
+        const timeText = item.at ? new Date(item.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+        const meta = document.createElement('div');
+        meta.className = 'reccies-activity-meta';
+        meta.textContent = [timeText, item.trigger, item.campaignId].filter(Boolean).join(' · ');
+        card.append(top, meta);
+        if (item.detail) {
+            const detail = document.createElement('div');
+            detail.className = 'reccies-activity-meta';
+            detail.textContent = item.detail;
+            card.append(detail);
+        }
+        if (dList.length) {
+            const actions = document.createElement('div');
+            actions.className = 'reccies-activity-actions';
+            dList.slice(0, 5).forEach(d => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'reccies-activity-filter';
+                btn.textContent = `Filter to ${d}`;
+                btn.addEventListener('click', () => {
+                    $('search').value = d;
+                    limit = 40;
+                    closeActivityLog();
+                    render();
+                    savePreferences().catch(() => {});
+                });
+                actions.append(btn);
+            });
+            card.append(actions);
+        }
+        return card;
+    }
+    function positionActivityLog() {
+        const panel = $('reccies-activity-log');
+        const verifyRow = $('check-rows')?.closest('.checkbar-verify-row');
+        if (!panel || panel.hidden) return;
+        if (autoBannerMerged && verifyRow) {
+            const rect = verifyRow.getBoundingClientRect();
+            const top = Math.max(8, Math.min(window.innerHeight - 160, (rect?.bottom || 180) + 6));
+            panel.style.top = `${top}px`;
+            panel.style.bottom = '';
+        } else {
+            panel.style.top = '';
+            panel.style.bottom = '56px';
+        }
+    }
+    function renderActivityLog() {
+        const panel = $('reccies-activity-log');
+        if (!panel) return;
+        const head = document.createElement('div');
+        head.className = 'reccies-activity-head';
+        const title = document.createElement('span');
+        title.textContent = 'Auto-Save Activity Log';
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'reccies-activity-close';
+        close.setAttribute('aria-label', 'Close activity log');
+        close.textContent = '×';
+        close.addEventListener('click', closeActivityLog);
+        head.append(title, close);
+
+        const body = document.createElement('div');
+        body.className = 'reccies-activity-body';
+        if (autoBannerNotice) {
+            const sec = document.createElement('div');
+            const label = document.createElement('div');
+            label.className = 'reccies-activity-section';
+            label.textContent = 'Against This Notice';
+            sec.append(label, buildActivityItem(autoBannerNotice, true));
+            body.append(sec);
+        }
+        const recentSec = document.createElement('div');
+        const recentLabel = document.createElement('div');
+        recentLabel.className = 'reccies-activity-section';
+        recentLabel.textContent = 'Recent Activity';
+        const list = document.createElement('div');
+        list.className = 'reccies-activity-list';
+        const items = activityLog.length ? activityLog : [];
+        if (items.length) {
+            items.forEach(entry => list.append(buildActivityItem(entry, false)));
+        } else {
+            const empty = document.createElement('div');
+            empty.className = 'reccies-activity-meta';
+            empty.textContent = 'No recent automatic updates recorded yet.';
+            list.append(empty);
+        }
+        recentSec.append(recentLabel, list);
+        body.append(recentSec);
+        panel.replaceChildren(head, body);
+    }
+    function openActivityLog() {
+        const panel = $('reccies-activity-log');
+        const banner = $('reccies-auto-banner');
+        if (!panel) return;
+        renderActivityLog();
+        panel.hidden = false;
+        positionActivityLog();
+        banner?.setAttribute('aria-expanded', 'true');
+    }
+    function closeActivityLog() {
+        const panel = $('reccies-activity-log');
+        const banner = $('reccies-auto-banner');
+        if (!panel || panel.hidden) return;
+        panel.hidden = true;
+        banner?.setAttribute('aria-expanded', 'false');
+    }
+    function renderAutoSaveBanner() {
+        const banner = $('reccies-auto-banner');
+        const dock = $('reccies-auto-dock');
+        const verifyRow = $('check-rows')?.closest('.checkbar-verify-row');
+        if (!banner) return;
+        const notice = resolveAutoBannerNotice();
+        autoBannerNotice = notice;
+        if (!notice) {
+            cancelAutoDockFlight();
+            autoBannerMerged = false;
+            verifyRow?.classList.remove('is-merged');
+            if (dock) { dock.hidden = true; dock.style.width = ''; }
+            document.body.append(banner);
             banner.hidden = true;
-            banner.className = 'reccies-auto-banner';
+            banner.className = 'reccies-auto-banner is-floating';
             banner.replaceChildren();
-        });
-        banner.className = `reccies-auto-banner ${notice.kind === 'error' ? 'is-error' : 'is-complete'}`;
-        banner.replaceChildren(content, dismiss);
+            return;
+        }
         banner.hidden = false;
+        const merged = shouldAutoBannerMerge();
+        autoBannerMerged = merged;
+        if (merged && verifyRow && dock) {
+            verifyRow.classList.add('is-merged');
+            dock.hidden = false;
+            dock.style.width = '';
+            applyAutoBannerNodes(banner, notice, true);
+            dock.append(banner);
+        } else {
+            verifyRow?.classList.remove('is-merged');
+            if (dock) { dock.hidden = true; dock.style.width = ''; }
+            applyAutoBannerNodes(banner, notice, false);
+            document.body.append(banner);
+        }
+        if (!$('reccies-activity-log')?.hidden) {
+            renderActivityLog();
+            positionActivityLog();
+        }
     }
     function showAutomationResult(result){
         clearTimeout(noticeTimer);
@@ -1722,14 +2118,19 @@
             }
         }
     }
-    chrome.storage.local.get(['reccieAutomationLastRun','reccieDismissedAutomationResult','reccieFinancialJobs']).then(data=>{
+    chrome.storage.local.get(['reccieAutomationLastRun','reccieDismissedAutomationResult','reccieFinancialJobs','reccieActivityLog']).then(data=>{
         dismissedAutomationResult=data.reccieDismissedAutomationResult || null;
         if (!financialJobsChanged) financialJobs = data.reccieFinancialJobs || {};
+        if (Array.isArray(data.reccieActivityLog)) activityLog = data.reccieActivityLog;
         showAutomationResult(automationResultVersion ? currentAutomationResult : data.reccieAutomationLastRun);
     }).catch(()=>{});
     chrome.storage.onChanged?.addListener?.((changes,area)=>{
         if(area!=='local')return;
         if (changes.reccieWriterTimings) recentWriterTimings = changes.reccieWriterTimings.newValue || [];
+        if (changes.reccieActivityLog) {
+            activityLog = Array.isArray(changes.reccieActivityLog.newValue) ? changes.reccieActivityLog.newValue : [];
+            if (!$('reccies-activity-log')?.hidden) renderActivityLog();
+        }
         const wasQueued = isQueueNotice(currentAutomationResult) && hasQueuedJob(currentAutomationResult);
         if (changes.reccieFinancialJobs) {
             financialJobsChanged = true;
@@ -1753,6 +2154,35 @@
     chrome.storage.local.get('reccieAutomation').then(data=>{ syncAutomationInputs(data.reccieAutomation||{});updateModeBadge(); }).catch(()=>{});
     $('debug-workers').addEventListener('input', () => { $('debug-worker-count').value = $('debug-workers').value; });
     $('debug-run').addEventListener('click', () => verifyRows(`workers-${$('debug-workers').value}`));
+    $('reccies-auto-banner')?.addEventListener('click', event => {
+        if (event.target?.closest?.('.reccies-auto-dismiss')) return;
+        const panel = $('reccies-activity-log');
+        if (panel?.hidden) openActivityLog(); else closeActivityLog();
+    });
+    $('reccies-auto-banner')?.addEventListener('keydown', event => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        const panel = $('reccies-activity-log');
+        if (panel?.hidden) openActivityLog(); else closeActivityLog();
+    });
+    $('open-activity-log')?.addEventListener('click', openActivityLog);
+    document.addEventListener('click', event => {
+        const panel = $('reccies-activity-log');
+        if (!panel || panel.hidden) return;
+        if (panel.contains(event.target) || $('reccies-auto-banner')?.contains(event.target) || $('open-activity-log')?.contains(event.target)) return;
+        closeActivityLog();
+    });
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape') closeActivityLog();
+    });
+    window.addEventListener('scroll', () => {
+        syncAutoBannerDock(true);
+        if (!$('reccies-activity-log')?.hidden) positionActivityLog();
+    }, { passive: true });
+    window.addEventListener('resize', () => {
+        syncAutoBannerDock(false);
+        if (!$('reccies-activity-log')?.hidden) positionActivityLog();
+    });
     document.addEventListener('reccies-ui-change', () => render());
     function workingDayOfMonth(now = new Date()) {
         const year = now.getFullYear(), month = now.getMonth(), day = now.getDate();

@@ -117,6 +117,10 @@ details.reccie-is-open > summary::before { transform: rotate(45deg); }
 #check-rows.is-verifying{opacity:1 !important;cursor:wait !important;display:inline-flex;align-items:center;justify-content:center;gap:8px}
 .checkbar-verify-row{display:flex;align-items:stretch;gap:8px}
 .checkbar-verify-row #check-rows{flex:1;min-width:0}
+.checkbar-verify-row.is-merged{gap:0}
+.checkbar-verify-row.is-merged #check-rows{border-top-right-radius:0;border-bottom-right-radius:0}
+.reccies-auto-dock{flex:0 0 auto;display:flex;align-items:stretch;overflow:hidden;max-width:58%}
+.reccies-auto-dock[hidden]{display:none}
 .stop-verify{flex:0 0 auto;min-width:84px;display:inline-flex;align-items:center;justify-content:center;gap:6px;background:#fff;color:#5b4ba8;border:1px solid #d8d3f0;border-radius:7px;font-weight:600;cursor:pointer;transition:background-color 120ms ease,border-color 120ms ease}
 .stop-verify:hover:not(:disabled){background:#f5f2fc;border-color:#5b4ba8}
 .stop-verify[hidden]{display:none}
@@ -150,17 +154,42 @@ button.background-progress-dismiss{position:absolute;top:50%;right:8px;transform
 .reccies-toast.is-visible{transform:translateX(-50%) translateY(0);opacity:1;pointer-events:auto}
 .reccies-toast.is-hiding{transform:translateX(-50%) translateY(24px);opacity:0;pointer-events:none}
 .reccies-toast.is-error{background:#a43139}
-.reccies-auto-banner{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;margin:8px 0 4px;border-radius:10px;font-size:13px;font-weight:600;background:#fdf2f6;color:#8b0f44;border:1px solid #f5c2d7}
+body:has(#reccies-auto-banner.is-floating:not([hidden])) main{padding-bottom:68px}
+.reccies-auto-banner{display:inline-flex;align-items:center;justify-content:space-between;gap:7px;min-height:36px;padding:6px 10px;border-radius:6px;font-size:12px;font-weight:600;line-height:1.25;background:#fff1f6;color:#b61459;border:1px solid #e8a5c1;cursor:pointer;user-select:none}
 .reccies-auto-banner[hidden]{display:none}
-.reccies-auto-banner.is-complete{background:#fff;color:#17191c;border:1px solid #d7dae0}
-.reccies-auto-banner.is-error{background:#fef2f2;color:#991b1b;border:1px solid #fecaca}
-.reccies-auto-content{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
-.reccies-auto-text{min-width:0;word-break:break-word}
-.reccies-auto-spinner{width:15px;height:15px;flex:none;border:2px solid rgba(139,15,68,.25);border-top-color:#8b0f44;border-radius:50%;animation:reccies-spin .8s linear infinite}
-.reccies-auto-tick{width:18px;height:18px;flex:none;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:#216545;color:#fff}
-.reccies-auto-banner button.reccies-auto-dismiss{border:0;background:transparent;color:inherit;font-size:18px;line-height:1;min-height:0;padding:4px 6px;cursor:pointer;opacity:.75;flex:none}
+.reccies-auto-banner.is-complete{background:#eef8f2;color:#216545;border-color:#b9e1ca}
+.reccies-auto-banner.is-error{background:#fff6db;color:#835410;border-color:#e8c674}
+.reccies-auto-banner.is-floating{position:fixed;bottom:12px;left:0;right:0;margin:0 auto;width:max-content;max-width:calc(100% - 24px);box-shadow:0 6px 18px rgba(17,24,39,.1),0 2px 6px rgba(17,24,39,.06);z-index:2147483646}
+.reccies-auto-banner.is-merged{position:relative;width:100%;border-left:0;border-radius:0 6px 6px 0;box-shadow:none;padding:6px 9px}
+.reccies-auto-banner.is-flying{position:fixed;margin:0;right:auto;bottom:auto;z-index:2147483647;pointer-events:none;overflow:hidden}
+.reccies-auto-content{display:flex;align-items:center;gap:6px;min-width:0;flex:1}
+.reccies-auto-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.reccies-auto-spinner{width:13px;height:13px;flex:none;border:2px solid rgba(182,20,89,.22);border-top-color:#b61459;border-radius:50%;animation:reccies-spin .8s linear infinite}
+.reccies-auto-icon{width:15px;height:15px;flex:none;display:inline-flex;align-items:center;justify-content:center;color:currentColor}
+.reccies-auto-icon svg{display:block;width:15px;height:15px}
+.reccies-auto-banner button.reccies-auto-dismiss{border:0;background:transparent;color:inherit;font-size:15px;line-height:1;min-height:0;padding:2px 3px;cursor:pointer;opacity:.72;flex:none}
 .reccies-auto-banner button.reccies-auto-dismiss:hover{opacity:1}
-.reccies-auto-banner.is-complete button.reccies-auto-dismiss{color:#62666d}
+.reccies-activity-log{position:fixed;left:12px;right:12px;max-width:796px;margin:0 auto;background:#fff;border:1px solid #d7dae0;border-radius:10px;box-shadow:0 12px 32px rgba(17,24,39,.18);z-index:2147483647;overflow:hidden;display:grid}
+.reccies-activity-log[hidden]{display:none}
+.reccies-activity-head{display:flex;align-items:center;justify-content:space-between;padding:10px 12px;background:#f8f9fb;border-bottom:1px solid #e5e7e9;font-size:12px;font-weight:700;color:#17191c}
+button.reccies-activity-close{border:0;background:transparent;color:#555962;font-size:16px;line-height:1;min-height:0;padding:2px 5px;cursor:pointer}
+button.reccies-activity-close:hover{color:#17191c}
+.reccies-activity-body{max-height:260px;overflow-y:auto;padding:10px 12px;display:grid;gap:10px}
+.reccies-activity-section{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#62666d;margin-bottom:4px}
+.reccies-activity-list{display:grid;gap:6px}
+.reccies-activity-item{border:1px solid #e5e7e9;border-radius:7px;padding:8px 10px;display:grid;gap:3px;font-size:12px;background:#fff}
+.reccies-activity-item.is-amber{background:#fff6db;border-color:#e8c674}
+.reccies-activity-item.is-green{background:#eef8f2;border-color:#b9e1ca}
+.reccies-activity-item.is-pink{background:#fff1f6;border-color:#e8a5c1}
+.reccies-activity-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.reccies-activity-title{font-weight:700;color:#17191c;overflow-wrap:anywhere}
+.reccies-activity-badge{font-size:10px;font-weight:650;padding:1px 6px;border-radius:999px;white-space:nowrap}
+.reccies-activity-badge.is-green{background:#d6f0e0;color:#216545}
+.reccies-activity-badge.is-amber{background:#fce8b2;color:#835410}
+.reccies-activity-badge.is-pink{background:#fce2ee;color:#b61459}
+.reccies-activity-meta{font-size:11px;color:#555962;overflow-wrap:anywhere}
+.reccies-activity-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}
+button.reccies-activity-filter{border:0;background:transparent;color:#b61459;font-size:11px;font-weight:600;padding:0;min-height:0;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
 @keyframes reccies-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.reccies-auto-spinner{animation:none}}
 .post-verify-banner-inner{display:flex;align-items:center;justify-content:space-between;gap:10px;background:#eef8f2;border:1px solid #b9e1ca;border-radius:8px;padding:9px 12px;margin:8px 0}

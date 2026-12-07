@@ -1971,3 +1971,42 @@ test('team workload summary defaults off, swaps Team progress vs Tracker progres
   expect(doc.getElementById('reccie-tracker-progress-label').textContent).toContain('0 / 3 marked Yes');
  }finally{dom.window.close();}
 });
+
+test('clicking the auto-save pill opens the activity log, filters by D number, and dismisses cleanly',async()=>{
+ const liveSource={type:'google',url:'https://docs.google.com/spreadsheets/d/1QxX7yZvfh75ENyvPG7xD_5ldLuoLwUsTZ6z0edkpORU/edit?gid=405487495'};
+ const {dom,win,getData}=create({trackerStatus:'any'},liveSource,true);
+ const notifyStorage=(changes,area)=>win.chrome.storage.onChanged.addListener.mock.calls.forEach(([fn])=>fn(changes,area));
+ try{
+  await flush();await flush();
+  const doc=win.document,tracker=getData().reccieTracker;
+  const saved=structuredClone(tracker);
+  saved.rows[0].reccied='Yes';
+  saved.lastAutoUpdate={at:'2026-12-07T16:40:00Z',saved:1,pending:0,error:'',eligible:1,dNumbers:['D03120200'],campaignId:'CP3G9KS'};
+  notifyStorage({
+   reccieTracker:{oldValue:tracker,newValue:saved},
+   reccieActivityLog:{newValue:[{at:'2026-12-07T16:40:00Z',trigger:'Actualise confirm',mode:'main',month:'2026-09',campaignId:'CP3G9KS',dNumbers:['D03120200'],status:'Saved 1 Yes',tone:'green',detail:'Marked 1 D number Yes in tracker.'}]}
+  },'local');await flush();
+
+  const banner=doc.getElementById('reccies-auto-banner');
+  const logPanel=doc.getElementById('reccies-activity-log');
+  expect(banner.hidden).toBe(false);
+  expect(banner.classList.contains('is-complete')).toBe(true);
+  expect(logPanel.hidden).toBe(true);
+
+  banner.click();await flush();
+  expect(logPanel.hidden).toBe(false);
+  expect(logPanel.textContent).toContain('Against This Notice');
+  expect(logPanel.textContent).toContain('D03120200');
+  expect(logPanel.textContent).toContain('Actualise confirm');
+
+  const filterBtn=logPanel.querySelector('.reccies-activity-filter');
+  expect(filterBtn).not.toBeNull();
+  filterBtn.click();await flush();
+  expect(doc.getElementById('search').value).toBe('D03120200');
+  expect(logPanel.hidden).toBe(true);
+
+  banner.querySelector('.reccies-auto-dismiss').click();await flush();
+  expect(banner.hidden).toBe(true);
+  expect(logPanel.hidden).toBe(true);
+ }finally{dom.window.close();}
+});

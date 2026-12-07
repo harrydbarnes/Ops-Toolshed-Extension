@@ -3,6 +3,24 @@ import '../reccie-writer-mode.js';
 import {dispatchTrackerWrite} from './reccie-writes.js';
 const core=globalThis.reccieCore;
 export const RECCIE_ALARM='ops-reccie-financial:';
+export async function appendReccieActivity(entry){
+    try{
+        const data=await chrome.storage.local.get('reccieActivityLog');
+        const existing=Array.isArray(data.reccieActivityLog)?data.reccieActivityLog:[];
+        const clean={
+            at:entry?.at||new Date().toISOString(),
+            trigger:String(entry?.trigger||'Automatic update').slice(0,60),
+            mode:String(entry?.mode||'main').slice(0,20),
+            month:String(entry?.month||'').slice(0,10),
+            campaignId:String(entry?.campaignId||'').slice(0,30),
+            dNumbers:Array.isArray(entry?.dNumbers)?entry.dNumbers.filter(d=>typeof d==='string'&&d.trim()&&!d.includes('@')).map(d=>d.trim().slice(0,30)).slice(0,20):[],
+            status:String(entry?.status||'Updated').slice(0,60),
+            tone:['pink','green','amber'].includes(entry?.tone)?entry.tone:'pink',
+            detail:String(entry?.detail||'').slice(0,240)
+        };
+        await chrome.storage.local.set({reccieActivityLog:[clean,...existing].slice(0,30)});
+    }catch{}
+}
 export function assigned(row,prefs){const role=prefs?.assignment==='any'?'ops':prefs?.assignment;return !!prefs?.person&&prefs.person!=='__all__'&&['ops','buyer','group'].includes(role)&&row[role]?.toLowerCase()===prefs.person.toLowerCase();}
 // All is a display filter. Only a verified writer can supply the missing assignment.
 export async function verifiedCoverAccount(){
@@ -71,6 +89,10 @@ export async function autoMarkVerified(tracker,request,context){
     const assertOptIn=async()=>{context.assertActive();const settings=(await chrome.storage.local.get('reccieAutomation')).reccieAutomation;if(!settings?.autoMark||(request.financial&&!settings.afterFinancial))throw Error('Automatic tracker updates were switched off.');if(cover&&(!settings.autoCover||(assignToMe&&!settings.assignCover)||await verifiedCoverAccount()!==cover.email))throw Error('Cover settings or Google account changed. Check the tracker manually.');
         if(clearComments&&!settings.clearCommentsOnMarkYes)throw Error('Automatic comment removal was switched off. Verify again.');};
     let current=tracker,saved=0,pending=0,error='';
+    const triggerLabel=request.financial?'Actualise confirm':'Verify Reccie Status';
+    const dNumbers=eligible.slice(0,20).map(r=>r.dNumber);
+    const campaigns=[...new Set(eligible.map(r=>r.campaignId).filter(Boolean))];
+    const singleCampaignId=campaigns.length===1?campaigns[0]:'';
     for(let offset=0;offset<eligible.length;offset+=100){
         const rows=eligible.slice(offset,offset+100);let requestId;
         try{
@@ -102,6 +124,7 @@ export async function autoMarkVerified(tracker,request,context){
                         await clearAutoReceipt(requestId);
                         requestId=undefined;
                         if(busyAttempt<2){
+                            await appendReccieActivity({trigger:triggerLabel,mode,month:request.month,campaignId:singleCampaignId||rows[0]?.campaignId||'',dNumbers:rows.slice(0,20).map(r=>r.dNumber),status:`Lock busy (retry ${busyAttempt+1}/2)`,tone:'amber',detail:failure.message||'Another tracker save held the sheet lock.'});
                             await new Promise(resolve=>setTimeout(resolve,2000));
                             await assertOptIn();
                             continue;
@@ -134,7 +157,13 @@ export async function autoMarkVerified(tracker,request,context){
             saved+=result.write.results.filter(r=>r.confirmed&&r.state==='updated').length;
         }catch(failure){error=failure.message;if(requestId){pending++;}break;}
     }
-    current.lastAutoUpdate={at:new Date().toISOString(),saved,pending,error,eligible:eligible.length};
+    current.lastAutoUpdate={at:new Date().toISOString(),saved,pending,error,eligible:eligible.length,dNumbers,...(singleCampaignId?{campaignId:singleCampaignId}:{})};
+    if(eligible.length){
+        const tone=(error||pending>0)?'amber':saved>0?'green':'amber';
+        const status=error?'Update failed':pending>0?'Pending confirmation':`Saved ${saved} Yes`;
+        const detail=error||(pending>0?'Write pending confirmation from Google Apps Script.':`Marked ${saved} ${saved===1?'D number':'D numbers'} Yes in tracker.`);
+        await appendReccieActivity({at:current.lastAutoUpdate.at,trigger:triggerLabel,mode,month:request.month,campaignId:singleCampaignId,dNumbers,status,tone,detail});
+    }
     await context.queueWrite(async()=>{const latest=(await chrome.storage.local.get(key))[key];if(latest?.revision===current.revision){latest.lastAutoUpdate=current.lastAutoUpdate;await chrome.storage.local.set({[key]:latest,[`${key}:${request.month}`]:latest});}});
     return current;
 }

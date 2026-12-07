@@ -141,8 +141,7 @@
         </div><p id="filter-hint" class="hint">Matches the tracker status AND any selected Prisma status. Nothing ticked means any Prisma status, including not checked. Uses your latest checks.</p>
         <button id="clear-filters" type="button" class="filter-clear" hidden>Clear filters</button></fieldset></div>
     </section>
-    <div class="checkbar"><p id="summary" role="status" aria-live="polite">Connect a tracker to get started.</p><div class="checkbar-verify-row"><button id="check-rows" type="button" class="primary" disabled>Verify Reccie Status</button><button id="stop-verify" type="button" class="stop-verify" hidden><span class="stop-icon" aria-hidden="true"></span><span>Stop</span></button></div></div>
-    <div id="reccies-auto-banner" class="reccies-auto-banner" role="status" aria-live="polite" hidden></div>
+    <div class="checkbar"><p id="summary" role="status" aria-live="polite">Connect a tracker to get started.</p><div class="checkbar-verify-row"><button id="check-rows" type="button" class="primary" disabled>Verify Reccie Status</button><button id="stop-verify" type="button" class="stop-verify" hidden><span class="stop-icon" aria-hidden="true"></span><span>Stop</span></button><div id="reccies-auto-dock" class="reccies-auto-dock" hidden></div></div></div>
     <div id="post-verify-banner" class="post-verify-banner" hidden>
         <div class="post-verify-banner-inner">
             <div class="post-verify-copy">
@@ -177,6 +176,10 @@
             <p id="last-tracker-save-hint" class="hint">Checks the status of your last incomplete or interrupted tracker save without resending any edits.</p>
         </div>
         <div class="debug-section">
+            <button id="open-activity-log" type="button">View activity log</button>
+            <p class="hint">Shows recent automatic tracker saves, pending receipts, and the D numbers against each event.</p>
+        </div>
+        <div class="debug-section">
             <button id="test-google-connection" type="button">Test Google connection</button>
             <p class="hint">Read-only check of your signed-in Google identity. Does not read or edit the tracker.</p>
             <pre id="google-connection-result" role="status" aria-live="polite"></pre>
@@ -209,6 +212,8 @@
 <div id="status-option-tooltip" class="reccie-verification-tooltip" role="tooltip" hidden></div>
 <div id="verification-scope" class="reccie-verification-tooltip" role="tooltip" hidden>Checks rows matching your current filters, including rows below “Show more”.</div>
 <div id="reccies-toast" class="reccies-toast" role="status" aria-live="polite" hidden></div>
+<div id="reccies-auto-banner" class="reccies-auto-banner is-floating" role="button" tabindex="0" aria-live="polite" aria-expanded="false" hidden></div>
+<div id="reccies-activity-log" class="reccies-activity-log" role="dialog" aria-label="Auto-save activity log" hidden></div>
 <script src="extension-page-gate.js" data-scripts="build-info.js,reccie-writer-mode.js,search-highlight.js,reccie-core.js,reccie-status.js,reccies-ui.js,reccie-writes-ui.js,reccies.js"></script>
 </body>
 </html>

@@ -162,4 +162,12 @@ describe('automatic tracker updates',()=>{
         await expect(verifiedCoverAccount()).resolves.toBe('harry@example.com');
         expect(dispatchTrackerWrite).toHaveBeenCalledWith(expect.objectContaining({operation:'trackerWriteConnection',passive:true}),expect.any(Object));
     });
+    test('records dNumbers on lastAutoUpdate and caps reccieActivityLog without sensitive fields',async()=>{
+        state.reccieAutomation.afterFinancial=true;
+        state.reccieActivityLog=Array.from({length:30},(_,i)=>({at:`2026-09-01T00:00:${String(i).padStart(2,'0')}Z`,trigger:'Verify',mode:'main',month:'2026-09',campaignId:'CPOLD',dNumbers:[`D030000${i}`],status:'Saved 1 Yes',tone:'green',detail:'Old'}));
+        const result=await autoMarkVerified(tracker,{rowIds:[2],financial:true},context);
+        expect(result.lastAutoUpdate).toMatchObject({saved:1,dNumbers:['D03120200'],campaignId:'CP3G9KS'});
+        expect(state.reccieActivityLog).toHaveLength(30);
+        expect(state.reccieActivityLog[0]).toMatchObject({trigger:'Actualise confirm',campaignId:'CP3G9KS',dNumbers:['D03120200'],tone:'green',status:'Saved 1 Yes'});
+    });
 });
