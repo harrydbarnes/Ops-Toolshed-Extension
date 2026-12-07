@@ -14,7 +14,7 @@
 <main>
     <div class="reccie-overview">
     <header>
-        <div class="titleline"><h1 id="reccies-title">My Reccies</h1><button type="button" class="readonly" id="tracker-mode-badge" aria-label="Toggle between Manual Mode and Automatic Updates">Manual Mode</button></div>
+        <div class="titleline"><h1 id="reccies-title">My Reccies</h1><div class="title-actions"><button type="button" class="history-badge" id="open-activity-log" aria-label="View auto-save activity log">History</button><button type="button" class="readonly" id="tracker-mode-badge" aria-label="Toggle between Manual Mode and Automatic Updates">Manual Mode</button></div></div>
         <p id="reccie-progress-month"></p>
         <p class="intro">Your Reccie Tracker rows, checked against Prisma. Preview and confirm any tracker updates.</p>
     </header>
@@ -174,10 +174,6 @@
         <div class="debug-save-row">
             <button id="last-tracker-save" type="button" aria-describedby="last-tracker-save-hint" hidden>Check last tracker save</button>
             <p id="last-tracker-save-hint" class="hint">Checks the status of your last incomplete or interrupted tracker save without resending any edits.</p>
-        </div>
-        <div class="debug-section">
-            <button id="open-activity-log" type="button">View activity log</button>
-            <p class="hint">Shows recent automatic tracker saves, pending receipts, and the D numbers against each event.</p>
         </div>
         <div class="debug-section">
             <button id="test-google-connection" type="button">Test Google connection</button>

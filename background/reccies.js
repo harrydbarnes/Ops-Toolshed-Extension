@@ -841,13 +841,13 @@ export async function runReccieAlarm(alarm){
         const requestId=alarm.name.slice((RECCIE_ALARM+'receipt:').length),key='reccieAutoReceipt:'+requestId;
         const saved=(await chrome.storage.local.get(key))[key];
         if(saved&&saved.attempts<3){
-            const clearPendingAuto=async(error='')=>{
+            const clearPendingAuto=async(error='',confirmed=0)=>{
                 const trackerKey=core.trackerKey(saved.mode,saved.month);
                 await queueWrite(async()=>{
                     const data=await chrome.storage.local.get([trackerKey,`${trackerKey}:${saved.month}`]);
                     const active=data[trackerKey],report=active?.month===saved.month?active:data[`${trackerKey}:${saved.month}`];
                     if(!report||report.month!==saved.month||!(Number(report.lastAutoUpdate?.pending)>0))return;
-                    report.lastAutoUpdate={...report.lastAutoUpdate,at:new Date().toISOString(),pending:0,...(error?{error}:{})};
+                    report.lastAutoUpdate={...report.lastAutoUpdate,at:new Date().toISOString(),pending:0,...(confirmed>0?{confirmed}:{}),...(error?{error}:{})};
                     const values={[`${trackerKey}:${saved.month}`]:report};
                     if(active?.month===saved.month)values[trackerKey]=report;
                     await chrome.storage.local.set(values);
@@ -877,7 +877,10 @@ export async function runReccieAlarm(alarm){
                             if(updated.lastAutoUpdate?.pending)break;
                         }
                     }
-                    if(!ranNextBatch)await clearPendingAuto();
+                    if(!ranNextBatch){
+                        const confirmedCount=Array.isArray(result.write.results)?result.write.results.filter(r=>r.confirmed===true&&['updated','already_yes'].includes(r.state)).length:1;
+                        await clearPendingAuto('',confirmedCount||1);
+                    }
                     await appendReccieActivity({trigger:'Receipt recovery',mode:saved.mode,month:saved.month,dNumbers:(result.write.results||[]).map(r=>r.dNumber),status:'Confirmed complete',tone:'green',detail:'Receipt confirmed tracker update finished.'});
                     await clearAutoReceipt(requestId);return;
                 }

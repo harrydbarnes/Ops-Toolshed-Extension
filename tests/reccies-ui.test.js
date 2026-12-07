@@ -2008,5 +2008,19 @@ test('clicking the auto-save pill opens the activity log, filters by D number, a
   banner.querySelector('.reccies-auto-dismiss').click();await flush();
   expect(banner.hidden).toBe(true);
   expect(logPanel.hidden).toBe(true);
+
+  const historyBtn=doc.querySelector('.titleline #open-activity-log');
+  expect(historyBtn).not.toBeNull();
+  historyBtn.click();await flush();
+  expect(logPanel.hidden).toBe(false);
+  historyBtn.click();await flush();
+  expect(logPanel.hidden).toBe(true);
+
+  const confirmedOnly=structuredClone(saved);
+  confirmedOnly.lastAutoUpdate={at:'2026-12-07T16:45:00Z',saved:0,confirmed:1,pending:0,error:'',eligible:1,dNumbers:['D03120200'],campaignId:'CP3G9KS'};
+  notifyStorage({reccieTracker:{oldValue:saved,newValue:confirmedOnly}},'local');await flush();
+  expect(banner.hidden).toBe(false);
+  expect(banner.classList.contains('is-complete')).toBe(true);
+  expect(banner.textContent).toContain('Confirmed 1 D number Yes in tracker');
  }finally{dom.window.close();}
 });

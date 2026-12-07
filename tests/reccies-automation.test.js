@@ -121,9 +121,26 @@ describe('automatic tracker updates',()=>{
         expect(dispatchTrackerWrite.mock.calls.map(([r])=>r.operation)).toEqual(['autoCommitTrackerWrite','previewTrackerWrite']);
         expect(result.lastAutoUpdate.error).toContain('switched off');
     });
-    test('a timed-out autoCommit reads status and never repeats a write',async()=>{
-        dispatchTrackerWrite.mockImplementation(async request=>{if(request.operation==='autoCommitTrackerWrite')throw Object.assign(Error('Transport failed with arbitrary wording'), {code:'TRANSPORT_UNCERTAIN'});return {write:{state:'pending',results:[]}};});
-        const result=await run();expect(result.lastAutoUpdate.pending).toBe(1);expect(dispatchTrackerWrite.mock.calls.map(([r])=>r.operation)).toEqual(['autoCommitTrackerWrite','trackerWriteStatus']);
+    test('a timed-out autoCommit reads status, rechecks once after 8s, and never repeats a write',async()=>{
+        jest.useFakeTimers({now:new Date('2026-09-15T10:00:00Z')});
+        try{
+            tracker.checks[2].checkedAt=new Date().toISOString();
+            dispatchTrackerWrite.mockImplementation(async request=>{if(request.operation==='autoCommitTrackerWrite')throw Object.assign(Error('Transport failed with arbitrary wording'), {code:'TRANSPORT_UNCERTAIN'});return {write:{state:'pending',results:[]}};});
+            const pendingPromise=run();
+            await jest.runAllTimersAsync();
+            const result=await pendingPromise;
+            expect(result.lastAutoUpdate.pending).toBe(1);
+            expect(dispatchTrackerWrite.mock.calls.map(([r])=>r.operation)).toEqual(['autoCommitTrackerWrite','trackerWriteStatus','trackerWriteStatus']);
+
+            dispatchTrackerWrite.mockReset()
+                .mockRejectedValueOnce(Object.assign(Error('Transport failed'),{code:'TRANSPORT_UNCERTAIN'}))
+                .mockResolvedValueOnce({write:{state:'pending',results:[]}})
+                .mockResolvedValueOnce({tracker,write:{state:'complete',results:[{state:'updated',confirmed:true}]}});
+            const recoverPromise=run();
+            await jest.runAllTimersAsync();
+            const recovered=await recoverPromise;
+            expect(recovered.lastAutoUpdate).toMatchObject({saved:1,pending:0,error:''});
+        }finally{jest.useRealTimers();}
     });
     test('assignment matching requires a selected person and supported role',()=>{expect(assigned({ops:'Harry'},{person:'harry',assignment:'any'})).toBe(true);expect(assigned({ops:'Harry'},{assignment:'ops'})).toBe(false);expect(assigned({ops:'Harry'},{person:'__all__',assignment:'ops'})).toBe(false);});
     test('retries BUSY_TRY_AGAIN and clears unused receipts without marking pending',async()=>{

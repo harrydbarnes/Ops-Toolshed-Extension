@@ -1317,7 +1317,7 @@
         if (observed()) { $('tracker-status').value='any'; statusInputs().find(input=>input.dataset.status==='mismatch').checked=false; }
     }
     function updateModeBadge() {
-        const badge = document.querySelector('header .readonly');
+        const badge = $('tracker-mode-badge');
         if (!badge) return;
         const available = manualWrites?.available();
         const autoUpdates = $('auto-mark-tracker')?.checked === true;
@@ -1628,7 +1628,7 @@
             const fullText = instantSaving
                 ? (instantBannerOverride.text || 'Saving to the tracker...')
                 : (rowCount ? `Auto-saving ${rowCount} ${rowCount === 1 ? 'D number' : 'D numbers'}...` : (currentAutomationResult.message || 'Auto-saving to the tracker...'));
-            const dockText = rowCount ? `Saving ${rowCount}...` : 'Saving...';
+            const dockText = rowCount ? `Saving ${rowCount} ${rowCount === 1 ? 'D number' : 'D numbers'}...` : 'Saving...';
             const rowsMap = new Map((tracker?.rows || []).map(r => [r.sourceRow, r.dNumber]));
             const dNumbers = instantSaving
                 ? (Array.isArray(instantBannerOverride?.dNumbers) ? instantBannerOverride.dNumbers : [])
@@ -1649,10 +1649,20 @@
         }
         const candidates = [];
         const lastAuto = tracker?.lastAutoUpdate;
-        if (lastAuto?.at && (lastAuto.saved > 0 || lastAuto.pending > 0 || lastAuto.error)) {
+        if (lastAuto?.at && (lastAuto.saved > 0 || lastAuto.confirmed > 0 || lastAuto.pending > 0 || lastAuto.error)) {
             const isErr = Boolean(lastAuto.error || lastAuto.pending > 0);
-            const fullText = lastAuto.error || (lastAuto.pending > 0 ? 'Auto-save is still pending confirmation.' : `Auto-saved ${lastAuto.saved} ${lastAuto.saved === 1 ? 'D number' : 'D numbers'} to Yes`);
-            const dockText = lastAuto.error ? 'Needs attention' : lastAuto.pending > 0 ? 'Pending save' : (lastAuto.saved ? `${lastAuto.saved} saved Yes` : 'Saved Yes');
+            const confirmedCount = lastAuto.saved > 0 ? lastAuto.saved : (Number(lastAuto.confirmed) || 0);
+            const fullText = lastAuto.error
+                || (lastAuto.pending > 0
+                    ? 'Auto-save is still pending confirmation.'
+                    : lastAuto.saved > 0
+                        ? `Auto-saved ${lastAuto.saved} ${lastAuto.saved === 1 ? 'D number' : 'D numbers'} to Yes`
+                        : `Confirmed ${confirmedCount} ${confirmedCount === 1 ? 'D number' : 'D numbers'} Yes in tracker`);
+            const dockText = lastAuto.error
+                ? 'Needs attention'
+                : lastAuto.pending > 0
+                    ? 'Pending confirmation'
+                    : (confirmedCount ? `${confirmedCount} ${confirmedCount === 1 ? 'D#' : 'D#s'} Saved` : 'Confirmed Yes');
             candidates.push({
                 at: lastAuto.at,
                 kind: isErr ? 'error' : 'complete',
@@ -1663,7 +1673,7 @@
                 trigger: 'Automatic update',
                 campaignId: lastAuto.campaignId || '',
                 dNumbers: Array.isArray(lastAuto.dNumbers) ? lastAuto.dNumbers : [],
-                status: lastAuto.error ? 'Update failed' : lastAuto.pending > 0 ? 'Pending confirmation' : `Saved ${lastAuto.saved} Yes`,
+                status: lastAuto.error ? 'Update failed' : lastAuto.pending > 0 ? 'Pending confirmation' : (lastAuto.saved > 0 ? `Saved ${lastAuto.saved} Yes` : 'Confirmed Yes'),
                 detail: fullText
             });
         }
@@ -1691,7 +1701,7 @@
                 kind: isErr ? 'error' : 'complete',
                 tone: isErr ? 'amber' : 'green',
                 fullText: instantBannerOverride.text,
-                dockText: isErr ? 'Needs attention' : (savedCount ? `${savedCount} saved Yes` : 'Saved Yes'),
+                dockText: isErr ? 'Needs attention' : (savedCount ? `${savedCount} ${savedCount === 1 ? 'D#' : 'D#s'} Saved` : 'Confirmed Yes'),
                 dismissible: true,
                 trigger: 'Manual Mark Yes',
                 campaignId: instantBannerOverride.campaignId || '',
@@ -1930,12 +1940,17 @@
     }
     function positionActivityLog() {
         const panel = $('reccies-activity-log');
+        const banner = $('reccies-auto-banner');
         const verifyRow = $('check-rows')?.closest('.checkbar-verify-row');
         if (!panel || panel.hidden) return;
         if (autoBannerMerged && verifyRow) {
             const rect = verifyRow.getBoundingClientRect();
             const top = Math.max(8, Math.min(window.innerHeight - 160, (rect?.bottom || 180) + 6));
             panel.style.top = `${top}px`;
+            panel.style.bottom = '';
+        } else if (!banner || banner.hidden) {
+            const headerBottom = document.querySelector('header')?.getBoundingClientRect()?.bottom;
+            panel.style.top = `${Math.max(8, Math.min(window.innerHeight - 160, (headerBottom || 56) + 6))}px`;
             panel.style.bottom = '';
         } else {
             panel.style.top = '';
@@ -2165,7 +2180,10 @@
         const panel = $('reccies-activity-log');
         if (panel?.hidden) openActivityLog(); else closeActivityLog();
     });
-    $('open-activity-log')?.addEventListener('click', openActivityLog);
+    $('open-activity-log')?.addEventListener('click', () => {
+        const panel = $('reccies-activity-log');
+        if (panel?.hidden) openActivityLog(); else closeActivityLog();
+    });
     document.addEventListener('click', event => {
         const panel = $('reccies-activity-log');
         if (!panel || panel.hidden) return;

@@ -526,10 +526,16 @@ function autoCommit_(input,actor){
       }));
     }
   }catch(_){writeError=true;}
-  var readback;
-  try{readback=snapshot_(input.mode);}catch(_){readback=null;}
+  var readback=null;
+  if(eligible.length&&writeError){
+    try{readback=snapshot_(input.mode);}catch(_){readback=null;}
+  }
   results.forEach(function(result,index){
     if(!eligible.includes(index)&&result.state!=='already_yes')return;
+    if(!writeError&&eligible.includes(index)){
+      results[index]=Object.assign({},result,{state:'updated',after:'Yes',confirmed:true,reason:''});
+      return;
+    }
     if(isEdit&&eligible.includes(index)){
       results[index]=readback?confirmEdit_(readback,Object.assign({},result,{after:'Yes'}),input.month):Object.assign({},result,{state:'failed',confirmed:false,reason:'Save could not be confirmed. Read the tracker before retrying.'});
       return;

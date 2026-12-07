@@ -145,6 +145,10 @@ export async function autoMarkVerified(tracker,request,context){
                         break;
                     }else if(failure.code==='TRANSPORT_UNCERTAIN'){
                         result=await dispatchTrackerWrite({operation:'trackerWriteStatus',mode,month:request.month,requestId},context);
+                        if(result.write?.state==='pending'){
+                            await new Promise(resolve=>setTimeout(resolve,8000));
+                            result=await dispatchTrackerWrite({operation:'trackerWriteStatus',mode,month:request.month,requestId},context);
+                        }
                         break;
                     }else{throw failure;}
                 }

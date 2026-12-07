@@ -13,7 +13,7 @@ const confirmedIdentityKey = 'reccieConfirmedWriterIdentity';
 function writerError(code, message) {
     return Object.assign(new Error(message), { code });
 }
-async function api(operation,body,beforeSend,timings,timeoutMs=25000){
+async function api(operation,body,beforeSend,timings,timeoutMs=35000){
     if(!endpoint||!endpoint.startsWith('https://script.google.com/'))throw Error('The per-user writer service is not configured.');
     if(!await chrome.permissions.contains({origins}))throw writerError('WRITER_PERMISSION_REQUIRED','Allow Google script access to update the tracker.');
     if(beforeSend)await beforeSend();
@@ -95,10 +95,12 @@ async function applyReceipt(result,key,mode,month,queueWrite){
         const hadPendingAuto=Number(tracker.lastAutoUpdate?.pending)>0;
         if(hadPendingAuto){
             const savedCount=result.results.filter(item=>item.confirmed===true&&item.state==='updated').length;
+            const confirmedCount=result.results.filter(item=>item.confirmed===true&&['updated','already_yes'].includes(item.state)).length;
             const unsuccessful=result.results.find(item=>!item.confirmed);
             tracker.lastAutoUpdate={
                 at:new Date().toISOString(),
                 saved:savedCount,
+                confirmed:confirmedCount,
                 pending:0,
                 error:unsuccessful?(unsuccessful.reason||'Some tracker rows were not saved. Review them manually.'):'',
                 eligible:tracker.lastAutoUpdate.eligible??result.results.length
