@@ -1850,6 +1850,7 @@ test('pinned bottom auto-save banner shows saving, stays pinned on complete unti
   doc.getElementById('check-rows').click();await flush();await flush();
   notifyStorage({reccieAutomationLastRun:{newValue:{at:'2026-12-07T10:55:10Z',state:'saving',mode:'main',month:'2026-09',rowIds:[2],message:'Saving 1 D numbers; 0 remaining.'}}},'local');await flush();
   const banner=doc.getElementById('reccies-auto-banner');
+  expect(doc.getElementById('background-progress').hidden).toBe(true);
   expect(banner.hidden).toBe(false);
   expect(banner.classList.contains('is-saving')).toBe(true);
   expect(banner.textContent).toContain('Auto-saving 1 D number');

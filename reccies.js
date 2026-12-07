@@ -1435,7 +1435,8 @@
         currentAutomationResult = result;
         renderAutoSaveBanner();
         const missingBooking = result?.kind === 'missing-main-booking';
-        if (!result || result.state === 'skipped' || result.message === 'No matching assigned rows in a connected tracker report.' ||
+        const autoSaveBannerHandled = !result?.campaignId && !missingBooking && ['saving', 'complete', 'error', 'recovering'].includes(result?.state);
+        if (!result || result.state === 'skipped' || autoSaveBannerHandled || result.message === 'No matching assigned rows in a connected tracker report.' ||
             (isQueueNotice(result) && !hasQueuedJob(result)) ||
             (missingBooking && (mode !== 'main' || tracker?.source?.type !== 'google' || tracker.month !== result.month))) {
             $('background-progress').hidden = true;

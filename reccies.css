@@ -144,7 +144,7 @@ button.readonly{border:0;cursor:pointer;font-family:inherit;transition:filter 12
 #background-progress.is-fading{opacity:0}
 @media(max-width:300px){#background-progress.is-reminder-prompt:not([hidden]){flex-wrap:wrap}}
 @media(prefers-reduced-motion:reduce){#background-progress.is-reminder-prompt{transition:none}}
-.background-progress-dismiss{position:absolute;top:6px;right:8px;border:0;background:transparent;cursor:pointer;font-size:16px;color:#777}
+button.background-progress-dismiss{position:absolute;top:50%;right:8px;transform:translateY(-50%);border:0;background:transparent;cursor:pointer;font-size:16px;line-height:1;min-height:0;padding:4px 6px;color:#777}
 
 .reccies-toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%) translateY(24px);background:#333668;color:#fff;padding:8px 16px;border-radius:999px;font-size:12px;font-weight:600;box-shadow:0 4px 16px rgba(0,0,0,.2);z-index:2147483647;pointer-events:none;opacity:0;transition:transform 260ms ease,opacity 200ms ease}
 .reccies-toast.is-visible{transform:translateX(-50%) translateY(0);opacity:1;pointer-events:auto}
