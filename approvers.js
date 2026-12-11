@@ -30,7 +30,7 @@ document.addEventListener('DOMContentLoaded', () => {
      * A Set containing the IDs of currently selected approvers.
      * @type {Set<string>}
      */
-    let selectedApprovers = new Set();
+    const selectedApprovers = new Set();
 
     /**
      * A Set containing the IDs of favorite approvers.
@@ -91,7 +91,7 @@ document.addEventListener('DOMContentLoaded', () => {
      * Renders the filtered list.
      */
     const filterApprovers = () => {
-        const searchTerm = searchInput.value.toLowerCase();
+        const searchTerm = searchInput.value.trim().toLowerCase().replace(/\s+/g, ' ');
         const favoritesOnly = favoritesOnlyButton.classList.contains('active');
         const activeBusinessUnits = [...businessUnitsContainer.querySelectorAll('.active')].map(btn => btn.dataset.value);
         const activeClients = [...clientsContainer.querySelectorAll('.active')].map(btn => btn.dataset.value);
@@ -100,8 +100,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (searchTerm) {
             filtered = filtered.filter(a =>
-                a.firstName.toLowerCase().includes(searchTerm) ||
-                a.lastName.toLowerCase().includes(searchTerm) ||
+                `${a.firstName} ${a.lastName}`.toLowerCase().includes(searchTerm) ||
                 a.email.toLowerCase().includes(searchTerm)
             );
         }
@@ -110,12 +109,8 @@ document.addEventListener('DOMContentLoaded', () => {
             filtered = filtered.filter(a => favoriteApprovers.has(a.id));
         }
 
-        if (activeBusinessUnits.length > 0) {
-            if(activeBusinessUnits.includes("All")) {
-                // do nothing
-            } else {
-                filtered = filtered.filter(a => activeBusinessUnits.includes(a.businessUnit));
-            }
+        if (activeBusinessUnits.length && !activeBusinessUnits.includes('All')) {
+            filtered = filtered.filter(a => activeBusinessUnits.includes(a.businessUnit));
         }
 
         if (activeClients.length > 0) {
@@ -131,6 +126,10 @@ document.addEventListener('DOMContentLoaded', () => {
      */
     const toggleFilterButton = (e) => {
         if (e.target.classList.contains('filter-button')) {
+            if (e.currentTarget === businessUnitsContainer) {
+                const selector = e.target.dataset.value === 'All' ? '.active:not([data-value="All"])' : '[data-value="All"]';
+                businessUnitsContainer.querySelectorAll(selector).forEach(btn => btn.classList.remove('active'));
+            }
             e.target.classList.toggle('active');
             filterApprovers();
         }
@@ -217,34 +216,40 @@ document.addEventListener('DOMContentLoaded', () => {
     /**
      * Shows a temporary toast notification to the user.
      */
-    const showToast = () => {
+    let toastTimer;
+    const showToast = message => {
+        clearTimeout(toastTimer);
+        toastNotification.querySelector('.toast-message').textContent = message;
         toastNotification.classList.add('show');
-        setTimeout(() => {
-            toastNotification.classList.remove('show');
-            toastNotification.classList.add('hide');
-            // Clean up classes after animation
-            setTimeout(() => {
-                toastNotification.classList.remove('hide');
-            }, 500); // 0.5s animation
-        }, 3000);
+        toastTimer = setTimeout(() => toastNotification.classList.remove('show'), 3000);
     };
 
-    copyButton.addEventListener('click', () => {
-        const emails = [...selectedApprovers].map(id => approversData.find(a => a.id === id).email);
-        navigator.clipboard.writeText(emails.join('; ')).then(() => {
-            showToast();
-        });
-    });
+    const emailById = new Map(approversData.map(a => [a.id, a.email]));
+    const copySelection = async save => {
+        const ids = [...selectedApprovers];
+        if (!ids.length) return;
+        try {
+            await navigator.clipboard.writeText(ids.map(id => emailById.get(id)).join('; '));
+        } catch {
+            showToast('Could not copy emails. Check clipboard permissions and try again.');
+            return;
+        }
+        if (save) {
+            const updated = new Set([...favoriteApprovers, ...ids]);
+            try {
+                await chrome.storage.local.set({ favoriteApprovers: [...updated] });
+            } catch {
+                showToast('Emails copied, but favourites could not be saved.');
+                return;
+            }
+            favoriteApprovers = updated;
+            filterApprovers();
+        }
+        showToast(save ? 'Emails copied and favourites saved.' : 'Approver emails copied to clipboard!');
+    };
 
-    copySaveButton.addEventListener('click', () => {
-        const emails = [...selectedApprovers].map(id => approversData.find(a => a.id === id).email);
-        navigator.clipboard.writeText(emails.join('; ')).then(() => {
-            showToast();
-        });
-        selectedApprovers.forEach(id => favoriteApprovers.add(id));
-        saveFavorites();
-        filterApprovers();
-    });
+    copyButton.addEventListener('click', () => copySelection(false));
+    copySaveButton.addEventListener('click', () => copySelection(true));
 
     // Initial Population
     businessUnits.forEach(unit => {

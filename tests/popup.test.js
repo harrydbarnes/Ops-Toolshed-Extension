@@ -51,3 +51,14 @@ describe('generateUrlFromData', () => {
         expect(generateUrlFromData(newCampaignId, '')).toBe(expectedUrl);
     });
 });
+
+test.each(['00/25', '13/2025', '2025-13', '2025-02-29', '2024-04-31', 'Junk 25'])(
+    'rejects invalid campaign date %s', input => {
+        expect(generateUrlFromData('ABC', input)).toBeNull();
+    }
+);
+
+test('trims pasted IDs and accepts leap days', () => {
+    expect(generateUrlFromData('  ABC  ', '2024-02-29')).toContain('campaign-id=ABC&route=actualize&mos=2024-02-01');
+    expect(generateUrlFromData('  ', '')).toBeNull();
+});
