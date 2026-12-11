@@ -8,16 +8,16 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/harrydbarnes/EMC-Toolshed-Extension.git"
+    "url": "git+https://github.com/harrydbarnes/Ops-Toolshed-Extension.git"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
   "bugs": {
-    "url": "https://github.com/harrydbarnes/EMC-Toolshed-Extension/issues"
+    "url": "https://github.com/harrydbarnes/Ops-Toolshed-Extension/issues"
   },
-  "homepage": "https://github.com/harrydbarnes/EMC-Toolshed-Extension#readme",
+  "homepage": "https://github.com/harrydbarnes/Ops-Toolshed-Extension#readme",
   "devDependencies": {
     "@babel/core": "^7.28.4",
     "@babel/preset-env": "^7.28.3",

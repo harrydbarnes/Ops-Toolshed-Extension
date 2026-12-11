@@ -67,33 +67,22 @@ document.addEventListener('DOMContentLoaded', function() {
     });
 
     const generateUrlButton = document.getElementById('generateUrl');
-    // const logoToggle = document.getElementById('logoToggle'); // Removed
-    // const metaReminderToggle = document.getElementById('metaReminderToggle'); // Removed
-    // const timesheetReminderToggle = document.getElementById('timesheetReminderToggle'); // Removed
-    // const settingsToggle = document.getElementById('settingsToggle'); // Removed
-    // const settingsContent = document.getElementById('settingsContent'); // Removed
-    // const settingsIcon = settingsToggle.querySelector('i'); // Removed
     const triggerTimesheetReminderButton = document.getElementById('triggerTimesheetReminder');
     const triggerMetaReminder = document.getElementById('triggerMetaReminder');
-    // const reminderDay = document.getElementById('reminderDay'); // Removed
-    // const reminderTime = document.getElementById('reminderTime'); // Removed
-    // const reminderSettings = document.getElementById('reminderSettings'); // Removed
-    // const saveReminderSettingsButton = document.getElementById('saveReminderSettings'); // Removed
-    // const reminderUpdateMessage = document.getElementById('reminderUpdateMessage'); // Removed
 
-    console.log("[Popup Load] DOMContentLoaded event fired.");
-
-    // Event Listeners
-
-    // --- Settings UI related initializations and event listeners are removed ---
-
-    if(generateUrlButton) generateUrlButton.addEventListener('click', handleGenerateUrl);
+    generateUrlButton?.addEventListener('click', handleGenerateUrl);
+    for (const id of ['campaignId', 'campaignDate', 'dNumber']) {
+        document.getElementById(id)?.addEventListener('keydown', event => {
+            if (event.key !== 'Enter' || event.isComposing || event.repeat) return;
+            if (id === 'dNumber') handleOpenCampaignDNumber();
+            else handleGenerateUrl();
+        });
+    }
 
     const openCampaignDNumberButton = document.getElementById('openCampaignDNumber');
     if (openCampaignDNumberButton) {
         openCampaignDNumberButton.addEventListener('click', handleOpenCampaignDNumber);
     }
-    // Event listeners for logoToggle, metaReminderToggle, timesheetReminderToggle, reminderDay, reminderTime, settingsToggle, saveReminderSettingsButton are removed.
 
     if (triggerTimesheetReminderButton) {
         triggerTimesheetReminderButton.addEventListener('click', function() {
@@ -128,7 +117,6 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 
-    // Logic for saveReminderSettingsButton is removed.
 
     const metaBillingCheckButton = document.getElementById('metaBillingCheckButton');
     if (metaBillingCheckButton) {
@@ -179,7 +167,6 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 });
 
-// Removed setLogoToggleState, setMetaReminderToggleState, setTimesheetReminderToggleState functions
 
 /**
  * Handles opening a campaign using a D-Number.
@@ -190,7 +177,7 @@ function handleOpenCampaignDNumber() {
     const dNumberError = document.getElementById('dNumberError');
     if (!dNumberInput || !dNumberError) return;
 
-    const dNumber = dNumberInput.value;
+    const dNumber = dNumberInput.value.trim();
     if (dNumber.length !== 9) {
         dNumberError.textContent = 'Are you sure this is a D number?';
         dNumberError.classList.remove('hidden');
@@ -209,7 +196,7 @@ function handleGenerateUrl() {
     const campaignDateInput = document.getElementById('campaignDate');
     if (!campaignIdInput || !campaignDateInput) return;
 
-    const campaignId = campaignIdInput.value;
+    const campaignId = campaignIdInput.value.trim();
     const campaignDateStr = campaignDateInput.value.trim();
 
     const finalUrl = generateUrlFromData(campaignId, campaignDateStr);
@@ -230,60 +217,40 @@ function handleGenerateUrl() {
  * @returns {string|null} The generated URL or null if inputs are invalid.
  */
 function generateUrlFromData(campaignId, campaignDateStr) {
-    if (!campaignId) {
-        return null;
-    }
+    campaignId = campaignId?.trim();
+    if (!campaignId) return null;
 
-    let dateToUse = new Date();
-    dateToUse.setDate(1);
+    const now = new Date();
+    let year = now.getFullYear();
+    let month = now.getMonth() + 1;
+    const input = campaignDateStr?.trim();
+    if (input) {
+        const iso = input.match(/^(\d{4})-(\d{1,2})(?:-(\d{1,2}))?$/);
+        const numeric = input.match(/^(\d{1,2})\/(\d{2}|\d{4})$/);
+        const named = input.toLowerCase().match(/^([a-z]+)\s+(\d{2}|\d{4})$/);
+        if (!iso && !numeric && !named) return null;
 
-    if (campaignDateStr) {
-        let parsedDate;
-        const currentYear = new Date().getFullYear();
-        const currentCentury = Math.floor(currentYear / 100) * 100;
-
-        const monthShortYearMatch = campaignDateStr.match(/^([a-zA-Z]+) (\d{2})$/i);
-        if (monthShortYearMatch) {
-            parsedDate = new Date(monthShortYearMatch[1] + " 1, " + (currentCentury + parseInt(monthShortYearMatch[2], 10)));
+        const yearText = iso ? iso[1] : (numeric || named)[2];
+        year = Number(yearText) + (yearText.length === 2 ? year - year % 100 : 0);
+        if (named) {
+            const names = ['january', 'february', 'march', 'april', 'may', 'june',
+                'july', 'august', 'september', 'october', 'november', 'december'];
+            const token = named[1] === 'sept' ? 'sep' : named[1];
+            month = names.findIndex(name => name === token || name.slice(0, 3) === token) + 1;
         } else {
-            const slashMonthShortYearMatch = campaignDateStr.match(/^(\d{1,2})\/(\d{2})$/);
-            if (slashMonthShortYearMatch) {
-                parsedDate = new Date(currentCentury + parseInt(slashMonthShortYearMatch[2], 10), parseInt(slashMonthShortYearMatch[1], 10) - 1, 1);
-            } else {
-                const monthFullYearMatch = campaignDateStr.match(/^([a-zA-Z]+) (\d{4})$/i);
-                if (monthFullYearMatch) {
-                    parsedDate = new Date(monthFullYearMatch[1] + " 1, " + monthFullYearMatch[2]);
-                } else {
-                    const slashMonthFullYearMatch = campaignDateStr.match(/^(\d{1,2})\/(\d{4})$/);
-                    if (slashMonthFullYearMatch) {
-                        parsedDate = new Date(parseInt(slashMonthFullYearMatch[2], 10), parseInt(slashMonthFullYearMatch[1], 10) - 1, 1);
-                    } else {
-                        const isoMatch = campaignDateStr.match(/^(\d{4})-(\d{1,2})(?:-\d{1,2})?$/);
-                        if (isoMatch) {
-                            parsedDate = new Date(parseInt(isoMatch[1], 10), parseInt(isoMatch[2], 10) - 1, 1);
-                        }
-                    }
-                }
-            }
+            month = Number(iso ? iso[2] : numeric[1]);
         }
 
-        if (parsedDate && !isNaN(parsedDate)) {
-            dateToUse = parsedDate;
-        } else {
-            return null; // Invalid date format
-        }
+        // Date constructors silently roll invalid months and days into the next period.
+        if (year < 1000 || month < 1 || month > 12) return null;
+        const day = Number(iso?.[3] ?? 1);
+        if (day < 1 || day > new Date(year, month, 0).getDate()) return null;
     }
 
-    const formattedDate = `${dateToUse.getFullYear()}-${String(dateToUse.getMonth() + 1).padStart(2, '0')}-01`;
+    const formattedDate = `${year}-${String(month).padStart(2, '0')}-01`;
     const baseUrl = 'https://groupmuk-prisma.mediaocean.com/campaign-management/#osAppId=prsm-cm-spa&osPspId=prsm-cm-buy&campaign-id=';
     return `${baseUrl}${encodeURIComponent(campaignId)}&route=actualize&mos=${formattedDate}`;
 }
-
-// Removed handleLogoToggle, handleMetaReminderToggle, handleTimesheetReminderToggle,
-// handleReminderDayChange, handleReminderTimeChange, updateTimeOptions, and updateAlarm functions.
-// Note: If `updateAlarm` or parts of it were used by other functionalities not being removed,
-// those parts would need to be preserved or refactored. Based on the current context,
-// they seem exclusively tied to the removed settings UI.
 
 /**
  * Attaches a click listener to a button to open a URL in a new tab.
