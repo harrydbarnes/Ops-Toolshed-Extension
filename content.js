@@ -392,6 +392,7 @@ async function mainContentScriptInit() {
         { name: 'actualise-month', getFeature: () => window.actualiseMonthAssuranceFeature, when: route => isPrismaLike && route.isActualise },
         { name: 'actualise-buy-status', getFeature: () => window.actualiseBuyStatusFeature, when: route => isPrismaLike && route.isActualise },
         { name: 'max-campaign-budget', getFeature: () => window.maxCampaignBudgetFeature, when: route => isPrismaLike && route.isCampaignWorkspace },
+        { name: 'buy-reflight-all', getFeature: () => window.buyReflightAllFeature, when: route => isPrismaLike && route.isCampaignWorkspace },
         { name: 'loading-facts', getFeature: () => window.loadingFactsFeature, when: () => isPrismaLike && !isPrismaAuthHandoffPage }
     ];
 
@@ -499,6 +500,9 @@ async function mainContentScriptInit() {
             if (hasDirtyFeature('campaign') && route.isCampaignWorkspace && window.maxCampaignBudgetFeature) {
                 runFeatureOperation('maxCampaignBudgetFeature', () => window.maxCampaignBudgetFeature.apply());
             }
+            if (hasDirtyFeature('campaign') && route.isCampaignWorkspace && window.buyReflightAllFeature) {
+                runFeatureOperation('buyReflightAllFeature', () => window.buyReflightAllFeature.apply());
+            }
         }
 
         if (hasDirtyFeature('shell')) {
@@ -542,6 +546,7 @@ async function mainContentScriptInit() {
                     if (route.isActualise) runFeatureOperation('campaignFeature', () => window.campaignFeature.handleAlwaysShowComments());
                     runFeatureOperation('campaignFeature', () => window.campaignFeature.handleCampaignNavigationOptimisation());
                     runFeatureOperation('campaignTabTitleFeature', () => window.campaignTabTitleFeature?.applyCampaignTitle?.());
+                    runFeatureOperation('buyReflightAllFeature', () => window.buyReflightAllFeature?.apply?.());
                 }
                 if (hasDirtyFeature('approvals')) {
                     runFeatureOperation('approverPastingFeature', () => window.approverPastingFeature?.handleApproverPasting?.());

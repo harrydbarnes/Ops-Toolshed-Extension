@@ -84,6 +84,7 @@ export const CONTENT_SCRIPT_DEFINITIONS = Object.freeze([
             'features/actualise-export-all.js',
             'features/actualise-scroll-restore.js',
             'features/max-campaign-budget.js',
+            'features/buy-reflight-all.js',
             'features/loading-facts.js',
             'features/help-guides-launcher.js',
             'features/onboarding-tour.js',
@@ -98,6 +99,7 @@ export const CONTENT_SCRIPT_DEFINITIONS = Object.freeze([
             'approvers.css',
             'content.css',
             'features/actualise-buy-status.css',
+            'features/buy-reflight-all.css',
             'features/feedback-modal.css',
             'features/approval-tracking.css'
         ],
