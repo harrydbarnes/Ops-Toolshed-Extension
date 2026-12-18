@@ -123,7 +123,7 @@
     }
     function configuration(snapshot) {
         const fields = entity => ({ id: entity.id, start: entity.start_time || '', end: entity.stop_time || entity.end_time || '', daily: entity.daily_budget ?? null, lifetime: entity.lifetime_budget ?? null, schedule: entity.is_budget_schedule_enabled || false, sharing: entity.is_adset_budget_sharing_enabled || false });
-        return JSON.stringify([fields(snapshot.campaign), ...snapshot.adSets.slice().sort((a,b) => String(a.id).localeCompare(String(b.id))).map(fields)]);
+        return JSON.stringify([fields(snapshot.campaign), ...snapshot.adSets.toSorted((a,b) => String(a.id).localeCompare(String(b.id))).map(fields)]);
     }
     function deliveryReview(result, campaign, today = new Date()) {
         if (result.totalSpend > 0 || !result.bookings.length || !result.timezone) return null;
@@ -145,7 +145,7 @@
         return directSource ? 'Meta source_campaign_id links these campaigns; this does not prove replacement.' : 'Same campaign name and ad account; replacement is not confirmed.';
     }
     function budgetPlan(bookings, metaBudget, coverage, comparable, campaignLifetime) {
-        const ordered = bookings.slice().sort((a,b) => a.start.localeCompare(b.start) || a.placementId.localeCompare(b.placementId));
+        const ordered = bookings.toSorted((a,b) => a.start.localeCompare(b.start) || a.placementId.localeCompare(b.placementId));
         const pendingBookings = bookings.filter(item => item.integration?.control === 'increment_budget' && item.integration.trafficked === false);
         const reasons = [];
         if (!coverage) reasons.push('Linked placement coverage is incomplete or unverified.');
@@ -177,7 +177,7 @@
         const { campaign, account, adSets, dailySpend } = snapshot;
         if (String(campaign.id) !== group.campaignId || String(campaign.account_id) !== group.accountId || String(account.id).replace(/^act_/, '') !== group.accountId) throw new Error('Meta returned a different campaign or account.');
         const warnings = [], findings = [], notes = [];
-        notes.push('Checks cover this Prisma campaign only; other linked campaigns are excluded.');
+        if (group.bookings.some(b => b.prismaId)) notes.push('Combined placement costs across verified Prisma campaigns. Meta spend counted once.');
         if (!account.timezone_name) warnings.push('Meta account timezone is unavailable. Flight dates need manual review.');
         const metaDate = value => {
             if (!value || !account.timezone_name || !String(value).includes('T')) return date(value);
@@ -213,7 +213,7 @@
         const coveredRange = range => {
             if (!range.start || !range.end) return false;
             let cursor = range.start;
-            for (const item of group.bookings.slice().sort((a,b) => a.start.localeCompare(b.start))) {
+            for (const item of group.bookings.toSorted((a,b) => a.start.localeCompare(b.start))) {
                 if (item.end < cursor) continue;
                 if (item.start > cursor) return false;
                 if (item.end >= range.end) return true;
@@ -240,10 +240,10 @@
             totalSpend += amount;
             if (amount > 0 && !booked(day)) { outsideSpend += amount; outsideDays.push({ date: day, spend: amount }); }
         });
-        if (comparable && outsideSpend > 0.01) findings.push('Meta has spend outside the selected Prisma booking dates.');
-        if (comparable && metaBudget !== null && Math.abs(metaBudget - metaComparisonBudget) > 0.01) findings.push(metaBudget > metaComparisonBudget ? 'Meta lifetime budget is higher than booked net media.' : 'Meta lifetime budget is lower than booked net media.');
+        if (comparable && Math.round(outsideSpend*100) > 1) findings.push('Meta has spend outside the selected Prisma booking dates.');
+        if (comparable && metaBudget !== null && Math.round(metaBudget*100) !== Math.round(metaComparisonBudget*100)) findings.push(metaBudget > metaComparisonBudget ? 'Meta lifetime budget is higher than booked net media.' : 'Meta lifetime budget is lower than booked net media.');
         if (upweightPlan?.pending.some(item => item.risk)) findings.push('Possible duplicate upweight: applying an untrafficked Prisma increment to the current Meta budget would exceed the expected placement total. Confirm whether the increase is already in Meta before trafficking; the cause is not proven.');
-        if (comparable && totalSpend > budget + 0.01) findings.push('Meta spend exceeds the selected Prisma net media budget.');
+        if (comparable && Math.round(totalSpend*100) - Math.round(budget*100) > 1) findings.push('Meta spend exceeds the selected Prisma net media budget.');
         if (packageBudget !== null) notes.push('Package budget is a soft limit. Checks use placement net cost.');
         const packageSources = [...new Map(group.bookings.filter(item => item.packageBudget !== null).map(item => [item.packageId, { placementNumber: item.packagePlacementNumber || item.packageId, field: 'programmaticPackageBudget', value: item.packageBudget }])).values()];
         const fingerprint = configuration(snapshot);
@@ -256,7 +256,7 @@
         let changeReview = null;
         if (previous?.fingerprint && previous.fingerprint !== fingerprint) {
             const messages = [];
-            if (comparable && previous.currency === account.currency && unchangedPrismaBudget && previous.metaBudget != null && metaBudget != null && Math.abs(metaBudget - previous.metaBudget) > 0.01 && Math.abs(metaBudget - metaComparisonBudget) > 0.01) {
+            if (comparable && previous.currency === account.currency && unchangedPrismaBudget && previous.metaBudget != null && metaBudget != null && Math.round(metaBudget*100) !== Math.round(previous.metaBudget*100) && Math.round(metaBudget*100) !== Math.round(metaComparisonBudget*100)) {
                 const money = value => new Intl.NumberFormat('en-GB',{style:'currency',currency:account.currency}).format(value);
                 messages.push(`Possible Meta budget change not reflected in Prisma: ${money(previous.metaBudget)} → ${money(metaBudget)}; linked placement net cost remains ${money(budget)}. The checks do not establish who made the change.`);
             }

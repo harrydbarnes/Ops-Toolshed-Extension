@@ -136,11 +136,156 @@ describe('Actualise Buy status indicators', () => {
         expect(success.firstElementChild.className).toContain('successful');
         expect(success.firstElementChild.style.color).toBe('var(--mo-success-dark-color)');
         expect(success.getAttribute('aria-label')).toBe('Buy status: Successful');
+        expect(pending.firstElementChild.className).toContain('fa-flag');
         expect(pending.firstElementChild.className).toContain('pending');
         expect(pending.getAttribute('aria-label')).toBe('Buy status: Pending');
+        expect(pending.getAttribute('title')).toBeNull();
+        expect(pending.firstElementChild.getAttribute('title')).toBeNull();
         expect(error.firstElementChild.className).toContain('failed');
         expect(error.getAttribute('aria-label')).toBe('Buy status: Error');
         expect(document.querySelectorAll('#grid-container_hot #buyStatus-7, #grid-container_hot #buyStatus-8, #grid-container_hot #buyStatus-9')).toHaveLength(0);
+    });
+
+    test('updates virtualized rows on refresh even after native status cells were scrolled into view', () => {
+        const feature = setupPage(`
+            <div id="grid-container_hot">
+                <div class="ht_master"><table class="htCore"><tbody>
+                    <tr><td id="buyStatus-8"><i class="buy-status fa fa-flag pending"></i><span>Pending</span></td></tr>
+                </tbody></table></div>
+                <div class="ht_clone_left"><table class="htCore"><tbody>
+                    <tr><td id="placementName-8">Placement B</td><td id="placementNumber-8">P456</td></tr>
+                </tbody></table></div>
+            </div>
+        `);
+        feature.initialize();
+
+        expect(document.querySelector('#placementName-8 .toolshed-actualise-buy-status-indicator').getAttribute('aria-label'))
+            .toBe('Buy status: Pending');
+
+        // Bridge response arrives while the old DOM cell is still connected, then Handsontable virtualizes it away.
+        window.dispatchEvent(new window.MessageEvent('message', {
+            source: window,
+            origin: window.location.origin,
+            data: {
+                source: 'ops-toolshed-actualise-month-bridge',
+                type: 'ops-toolshed-actualise-month-data',
+                detail: {
+                    campaignId: 'CP1',
+                    requestMonth: '2026-10',
+                    buyStatusRows: [{ placementNumber: 'P456', buyStatus: 'SUCCESSFUL' }]
+                }
+            }
+        }));
+        document.getElementById('buyStatus-8').remove();
+        feature.apply();
+
+        const indicator = document.querySelector('#placementName-8 .toolshed-actualise-buy-status-indicator');
+        expect(indicator.firstElementChild.className).toContain('fa-check-circle');
+        expect(indicator.firstElementChild.className).toContain('successful');
+        expect(indicator.getAttribute('aria-label')).toBe('Buy status: Successful');
+    });
+
+    test('accepts bridge updates when mos is absent from the Actualise hash', () => {
+        const feature = setupPage(`
+            <div id="grid-container_hot">
+                <div class="ht_master"><table class="htCore"><tbody></tbody></table></div>
+                <div class="ht_clone_left"><table class="htCore"><tbody>
+                    <tr><td id="placementName-8">Placement B</td><td id="placementNumber-8">P456</td></tr>
+                </tbody></table></div>
+            </div>
+        `);
+        window.location.hash = '#campaign-id=CP1&ptb-ctx=actualize&route=actualize';
+        feature.initialize();
+
+        window.dispatchEvent(new window.MessageEvent('message', {
+            source: window,
+            origin: window.location.origin,
+            data: {
+                source: 'ops-toolshed-actualise-month-bridge',
+                type: 'ops-toolshed-actualise-month-data',
+                detail: {
+                    campaignId: 'CP1',
+                    requestMonth: '2026-10',
+                    buyStatusRows: [{ placementNumber: 'P456', buyStatus: 'PENDING' }]
+                }
+            }
+        }));
+
+        const indicator = document.querySelector('#placementName-8 .toolshed-actualise-buy-status-indicator');
+        expect(indicator.firstElementChild.className).toContain('fa-flag');
+        expect(indicator.getAttribute('aria-label')).toBe('Buy status: Pending');
+    });
+
+    test('shows a fixed body-mounted tooltip on hover and focus and cleans up properly', () => {
+        const feature = setupPage(`
+            <div id="grid-container_hot">
+                <div class="ht_master"><table class="htCore"><tbody></tbody></table></div>
+                <div class="ht_clone_left"><table class="htCore"><tbody>
+                    <tr><td id="placementName-8">Placement B</td><td id="placementNumber-8">P456</td></tr>
+                </tbody></table></div>
+            </div>
+        `);
+        feature.initialize();
+        window.dispatchEvent(new window.MessageEvent('message', {
+            source: window,
+            origin: window.location.origin,
+            data: {
+                source: 'ops-toolshed-actualise-month-bridge',
+                type: 'ops-toolshed-actualise-month-data',
+                detail: {
+                    campaignId: 'CP1',
+                    requestMonth: '2026-10',
+                    buyStatusRows: [{ placementNumber: 'P456', buyStatus: 'PENDING' }]
+                }
+            }
+        }));
+
+        const indicator = document.querySelector('#placementName-8 .toolshed-actualise-buy-status-indicator');
+        expect(indicator.getAttribute('tabindex')).toBe('0');
+        expect(indicator.getAttribute('title')).toBeNull();
+
+        Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1200 });
+        Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 });
+        let indicatorRect = { left: 100, top: 120, right: 116, bottom: 136, width: 16, height: 16 };
+        indicator.getBoundingClientRect = () => indicatorRect;
+        const originalCreateElement = document.createElement.bind(document);
+        jest.spyOn(document, 'createElement').mockImplementation(tagName => {
+            const el = originalCreateElement(tagName);
+            if (tagName === 'div') {
+                el.getBoundingClientRect = () => ({ left: 0, top: 0, width: 140, height: 32, right: 140, bottom: 32 });
+            }
+            return el;
+        });
+
+        indicator.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true }));
+        let tooltip = document.body.querySelector('#toolshed-actualise-buy-status-tooltip');
+        expect(tooltip).not.toBeNull();
+        expect(tooltip.getAttribute('role')).toBe('tooltip');
+        expect(tooltip.textContent).toBe('Buy status: Pending');
+        expect(tooltip.style.top).toBe('144px');
+        expect(indicator.getAttribute('aria-describedby')).toBe('toolshed-actualise-buy-status-tooltip');
+        expect(document.getElementById('placementName-8').textContent).toBe('Placement B');
+
+        // Flip above near the bottom edge.
+        indicatorRect = { left: 100, top: 760, right: 116, bottom: 776, width: 16, height: 16 };
+        indicator.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true }));
+        tooltip = document.body.querySelector('#toolshed-actualise-buy-status-tooltip');
+        expect(tooltip.style.top).toBe('720px');
+
+        document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        expect(document.body.querySelector('#toolshed-actualise-buy-status-tooltip')).toBeNull();
+        expect(indicator.hasAttribute('aria-describedby')).toBe(false);
+
+        indicator.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true }));
+        expect(document.body.querySelector('#toolshed-actualise-buy-status-tooltip')).not.toBeNull();
+        document.dispatchEvent(new window.Event('scroll', { bubbles: false }));
+        expect(document.body.querySelector('#toolshed-actualise-buy-status-tooltip')).toBeNull();
+
+        indicator.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true }));
+        window.location.hash = '#campaign-id=CP1&ptb-mod=buy';
+        feature.apply();
+        expect(document.body.querySelector('#toolshed-actualise-buy-status-tooltip')).toBeNull();
+        expect(featureStyles).toMatch(/\.toolshed-actualise-buy-status-tooltip\s*\{[^}]*position:\s*fixed[^}]*z-index:\s*2147483647/s);
     });
 
     test('forwards pending observations with their original response time', () => {

@@ -5,6 +5,26 @@
     let interval, tooltip, panelHost, panelBody, panelStatus, panelCheck, panelActions, openCampaign = '', checking = false;
     let records = {}, selectedMeta = null, selectionCampaign = '';
     let monitorButton, monitorHost;
+    const interactionStyles = `
+        @media (hover:hover) {
+            button:enabled:hover { background:#104557; color:white }
+            button.secondary:enabled:hover, button.text-action:enabled:hover,
+            button.monitor-status:enabled:hover, button.campaign-row:enabled:hover {
+                background:#e6f2f6; color:#103f51
+            }
+            button.campaign-row.selected:enabled:hover { background:#d7eaf1 }
+            .monthly tr:has(button:enabled):hover > * { background:#e6f2f6 }
+
+            a:hover, .meta-campaign-link:hover, summary:hover { color:#093c50; text-decoration:underline; text-underline-offset:3px }
+        }
+        .view-tabs button { border-radius:0 }
+    `;
+    // The Prisma banner can sit inside a separate shadow root.
+    function launcherHover(button, background) {
+        const normal = button.style.background;
+        button.addEventListener('mouseenter', () => { button.style.background = background; });
+        button.addEventListener('mouseleave', () => { button.style.background = normal; });
+    }
     const monitorBusy = new Set();
     const dateLabel = value => /^\d{4}-\d{2}-\d{2}$/.test(value || '') ? new Intl.DateTimeFormat('en-GB', {day:'numeric',month:'short',year:'numeric',timeZone:'UTC'}).format(new Date(value+'T00:00:00Z')) : 'Unknown date';
     let panelCloseTimer, panelEntranceTimer, tooltipDismissTimer;
@@ -81,16 +101,16 @@
         flight.forEach(item => differenceCell.append(element('span',item.difference,item.needsReview ? 'date-review' : 'date-note')));
         if ((result.bookings || []).length > 1) flightLine.querySelector('.prisma-value').append(element('span','Earliest booking to latest booking','value-hint'));
         if ((result.metaRanges || []).length > 1) flightLine.querySelector('.meta-value').append(element('span','Earliest ad set to latest ad set','value-hint'));
-        const comparable = result.budget != null && result.currency === result.prismaCurrency && ['GBP','USD','EUR','AUD','CAD','NZD'].includes(result.currency);
+        const comparable = !result.sharedWith?.length && result.budget != null && result.currency === result.prismaCurrency && ['GBP','USD','EUR','AUD','CAD','NZD'].includes(result.currency);
         const comparisonBudget = result.metaComparisonBudget ?? result.budget;
         const budgetDelta = comparable && result.metaBudget != null ? result.metaBudget - comparisonBudget : null;
         row('Budget', money(comparisonBudget, result.prismaCurrency), money(result.metaBudget, result.currency),
-            budgetDelta === null ? 'Not comparable' : Math.abs(budgetDelta) <= 0.01 ? 'Matches' : `${money(Math.abs(budgetDelta), result.currency)} ${budgetDelta > 0 ? 'higher' : 'lower'}`,
-            budgetDelta !== null && Math.abs(budgetDelta) > 0.01, result.upweightPlan ? 'Trafficked placement net cost' : 'Placement net cost', 'Lifetime budget');
+            budgetDelta === null ? 'Not comparable' : Math.round(Math.abs(budgetDelta)*100) === 0 ? 'Matches' : `${money(Math.abs(budgetDelta), result.currency)} ${budgetDelta > 0 ? 'higher' : 'lower'}`,
+            budgetDelta !== null && Math.round(Math.abs(budgetDelta)*100) > 0, result.upweightPlan ? 'Trafficked placement net cost' : 'Placement net cost', 'Lifetime budget');
         const spendDelta = comparable && result.totalSpend != null ? result.totalSpend - result.budget : null;
         row('Spend vs booking', money(result.budget, result.prismaCurrency), money(result.totalSpend, result.currency),
-            spendDelta === null ? 'Not comparable' : spendDelta > 0.01 ? `${money(spendDelta, result.currency)} over budget` : Math.abs(spendDelta) <= 0.01 ? 'At booked budget' : `${money(-spendDelta, result.currency)} within budget`,
-            spendDelta !== null && spendDelta > 0.01, 'Placement net cost', 'Actual spend');
+            spendDelta === null ? 'Not comparable' : result.linkScope && result.linkScope.state!=='combined' && spendDelta>0.01 ? money(spendDelta,result.currency)+' above this campaign' : Math.round(spendDelta*100)>1 ? `${money(spendDelta, result.currency)} over budget` : Math.round(Math.abs(spendDelta)*100) === 0 ? 'At booked budget' : Math.round(Math.abs(spendDelta)*100)===1 ? money(0.01,result.currency)+(spendDelta>0?' higher':' lower')+' (rounding)' : `${money(-spendDelta, result.currency)} within budget`,
+            spendDelta !== null && Math.round(spendDelta*100)>1, 'Placement net cost', 'Actual spend');
         table.append(body);
         return table;
     }
@@ -118,12 +138,205 @@
         const match = name.match(/(?:^|-)(Consideration|Conversions?|Awareness|Traffic)-(Landing Page Views|Video Views|N\/A)$/i);
         return match ? match[1] + (match[2].toUpperCase() === 'N/A' ? '' : ' · '+match[2]) : name;
     }
+    let monthlyView = false, shortNames = true;
+    const currentMonth = () => new URLSearchParams(location.hash.slice(1)).get('mos')?.slice(0,7);
+    const monthName = month => new Intl.DateTimeFormat('en-GB',{month:'short',year:'numeric',timeZone:'UTC'}).format(new Date(month+'-01T00:00:00Z'));
+    function deltaText(row, currency) {
+        if (row.delta == null) return row.status === 'Actualised' ? 'Unavailable' : row.status;
+        if (!row.delta) return 'Matched';
+        return money(Math.abs(row.delta)/100,currency)+(row.delta>0?' higher':' lower')+(Math.abs(row.delta)===1?' (rounding)':'');
+    }
+    function deliveryLabel(result) {
+        const delivery = result.delivery;
+        if (!delivery) return '';
+        const ranges = result.metaRanges || [];
+        let today;
+        try { today = new Intl.DateTimeFormat('sv-SE',{timeZone:result.timezone}).format(new Date()); }
+        catch { return delivery.status; }
+        if (ranges.length && ranges.every(r=>r.end && r.end<today)) return 'Ended '+dateLabel(ranges.map(r=>r.end).sort().at(-1));
+        if (/PAUSED/.test(delivery.status)) return 'Paused';
+        if (ranges.length && ranges.every(r=>r.start && r.start>today)) return 'Scheduled';
+        return delivery.lastSpendDate===today?'Spend recorded today':delivery.status;
+    }
+    function monthlyTable(result) {
+        const box=element('div','','monthly');
+        if (!result.months?.length) {
+            box.append(element('p','Monthly data unavailable. Check again to refresh.','note'));
+            return box;
+        }
+        const table=element('table'), head=table.createTHead().insertRow();
+        ['Month','Prisma actual','Meta spend','Difference'].forEach(label=>head.append(element('th',label)));
+        const body=table.createTBody();
+        const rows=result.months;
+        const complete=rows.every(r=>r.delta!=null);
+        const sum=key=>rows.reduce((a,r)=>a+Math.round(r[key]*100),0)/100;
+        const total={actual:rows.every(r=>r.actual!=null)?sum('actual'):null,meta:rows.every(r=>r.meta!=null)?sum('meta'):null,
+            delta:complete?rows.reduce((a,r)=>a+r.delta,0):null,status:'Incomplete'};
+        for (const row of [...rows,total]) {
+            const line=body.insertRow();
+            const label=row.month?monthName(row.month):'Total';
+            if (row.month && row.month===currentMonth()) line.className='current';
+            const title=element('th',label);
+            line.append(title,element('td',row.actual==null?'Unavailable':money(row.actual,result.prismaCurrency),'prisma-value'),
+                element('td',row.meta==null?'Unavailable':money(row.meta,result.currency),'meta-value'),
+                element('td',result.sharedWith?.length?'Shared':deltaText(row,result.currency),Math.abs(row.delta)>1?'variance':''));
+            if (!row.month) continue;
+            const toggle=element('button','▸ '+label,'text-action');
+            title.replaceChildren(toggle);
+            const detail=body.insertRow();detail.hidden=true;
+            const cell=detail.insertCell();cell.colSpan=4;
+            const days=result.outsideDays.filter(d=>d.date.startsWith(row.month));
+            row.placements.forEach(p=>{
+                const line=element('p');
+                if (p.prismaId) line.append(cpLink(p.prismaId),' · ');
+                line.append(p.number+' · '+p.status+' · '+(p.actual==null?'Unavailable':money(p.actual,result.prismaCurrency)));
+                cell.append(line);
+            });
+            days.forEach(d=>cell.append(element('p',dateLabel(d.date)+' · '+money(d.spend,result.currency)+' outside booking dates')));
+            const outside=days.reduce((sum,d)=>sum+Math.round(d.spend*100),0);
+            if (outside && row.delta>1) {
+                const offset=outside-row.delta;
+                const explanation=offset===0?'The difference matches spend outside the booked dates.':
+                    offset>0?'Prisma actual exceeds in-date Meta spend by '+money(offset/100,result.currency)+'. The remaining gap is '+money(row.delta/100,result.currency)+'.':
+                    'In-date Meta spend alone exceeds Prisma actual by '+money(-offset/100,result.currency)+'.';
+                cell.append(element('p',explanation));
+            }
+            if (row.status==='Actualised' && row.delta==null) cell.append(element('p','Verify spend, currency and linked placement coverage before comparing.'));
+            toggle.setAttribute('aria-expanded','false');
+            line.onclick=()=>{detail.hidden=!detail.hidden;toggle.textContent=(detail.hidden?'▸ ':'▾ ')+label;toggle.setAttribute('aria-expanded',String(!detail.hidden));};
+        }
+        box.append(table);
+        return box;
+    }
+    function cpLink(cp) {
+        if (!/^CP[A-Z0-9]{3,20}$/.test(cp)) return element('span',cp);
+        const link=element('a',cp,'meta-campaign-link');
+        const url=new URL(location.href);
+        url.hash='osAppId=prsm-cm-spa&osPspId=prsm-cm-plan-to-buy&campaign-id='+cp+'&ptb-mod=buy&ptb-ctx=digital&route=online';
+        link.href=url.href;
+        link.target='_blank';
+        link.rel='noopener noreferrer';
+        return link;
+    }
+    function sharedPanel(result) {
+        const scope=result.linkScope;
+        const box=element('section','','shared-scope');
+        const combined=scope.state==='combined';
+        const count=new Set(result.bookings.map(b=>b.prismaId)).size;
+        const title=combined?'Combined · '+count+' Prisma campaigns':
+            scope.state==='checking'?'Checking linked placements…':'Current campaign only';
+        const heading=element('div','','shared-line');
+        heading.append(element('strong',title));
+        if (combined) heading.append(element('strong',money(result.budget,result.prismaCurrency)));
+        else {
+            const check=element('button','Check linked campaigns','text-action');
+            check.disabled=checking;
+            check.onclick=()=>runCheck(openCampaign,true);
+            if (scope.state!=='checking') heading.append(check);
+        }
+        box.append(heading);
+        if (!combined) box.append(element('div','Additional placement'+(scope.extra.length===1?'':'s')+' · '+scope.extra.join(', '),'note'));
+        for (const b of result.bookings) {
+            const line=element('div','','shared-line');
+            line.append(cpLink(b.prismaId||openCampaign),element('span',b.placementNumber),element('span',dateLabel(b.start)+' – '+dateLabel(b.end),'note'),element('span',money(b.budget,b.currency)));
+            box.append(line);
+        }
+        return box;
+    }
+    function addViews(card,result,record) {
+        const bar=element('div','','view-tabs');
+        ['Campaign','Monthly'].forEach((name,index)=>{
+            const tab=element('button',name,'text-action');
+            tab.setAttribute('aria-pressed',String(monthlyView===Boolean(index)));
+            tab.onclick=()=>{monthlyView=Boolean(index);renderPanel();panelBody.querySelector('.view-tabs [aria-pressed=true]')?.focus();};
+            bar.append(tab);
+        });
+        const copy=element('button','Copy discrepancy summary','text-action');
+        copy.disabled=checking;
+        copy.onclick=async()=>{
+            const lines=[openCampaign+' · '+result.name,'Meta '+result.campaignId+' · '+result.bookings.map(b=>b.placementNumber).join(', '),
+                (record.error?'Saved check · ':'Checked ')+new Date(record.checkedAt).toLocaleString('en-GB')];
+            if (result.linkScope) {
+                lines.push(result.linkScope.state==='combined'?'Combined Prisma placements':'Current campaign only · additional placements '+result.linkScope.extra.join(', '));
+                result.bookings.forEach(b=>lines.push((b.prismaId||openCampaign)+' · '+b.placementNumber+' · '+money(b.budget,b.currency)));
+            }
+            const table=card.querySelector('table');
+            lines.push(monthlyView?'Month | Prisma actual | Meta spend | Difference':'Compare | Prisma | Meta | Difference');
+            table?.querySelectorAll('tbody tr').forEach(row=>{
+                if (row.cells.length!==4) return;
+                lines.push(Array.from(row.cells,c=>c.querySelector('strong')?.textContent||Array.from(c.querySelectorAll('.date-review,.date-note'),d=>d.textContent).join(', ')||c.textContent.replace(/^[▸▾] /,'')).join(' | '));
+            });
+            lines.push(...result.warnings,...result.findings.filter(s=>!s.startsWith('Monthly spend ')));
+            if (result.outsideSpend>0 && !result.sharedWith?.length) lines.push(money(result.outsideSpend,result.currency)+' outside booking dates');
+            try {await navigator.clipboard.writeText(lines.join('\n'));copy.textContent='Copied';}
+            catch {copy.textContent='Copy failed · retry';}
+        };
+        bar.append(copy);card.append(bar,monthlyView?monthlyTable(result):comparison(result));
+    }
+    function campaignPicker(rows) {
+        const picker=element('details','','picker');
+        const review=rows.filter(({result})=>result.findings.length||result.warnings.length).length;
+        const pending=rows.filter(({result:r})=>r.upweightPlan||r.upweightReview).length;
+        const summary=element('summary','Choose campaign · '+rows.length+' checked'+(review?' · '+review+' need review':'')+
+            (pending?' · '+pending+' pending upweight'+(pending===1?'':'s'):''));
+        const toggle=element('input');toggle.type='checkbox';toggle.checked=shortNames;
+        const option=element('label','','name-option');option.append(toggle,' Short names');
+        const names=rows.map(({result:r})=>r.name||r.campaignId);
+        let prefix=names[0];
+        while(prefix && !names.every(name=>name.startsWith(prefix))) prefix=prefix.slice(0,-1);
+        prefix=prefix.slice(0,Math.max(prefix.lastIndexOf('_'),prefix.lastIndexOf('-'),prefix.lastIndexOf(' '))+1);
+        if(prefix.length<10 || names.some(name=>name.length-prefix.length<4)) prefix='';
+        toggle.onchange=()=>{shortNames=toggle.checked;filter();};
+        const search=element('input');search.type='search';search.placeholder='Search campaign, Meta ID or placement';
+        search.setAttribute('aria-label',search.placeholder);
+        const list=element('div','','matches');
+        const filter=()=>{
+            list.replaceChildren();
+            const q=search.value.trim().toLowerCase();
+            rows.forEach(({button,result})=>{
+                const text=[!q && shortNames && prefix ? result.name.slice(prefix.length) : result.name,result.campaignId,...result.bookings.map(b=>b.placementNumber)].filter(Boolean).join(' · ');
+                const lower=text.toLowerCase();
+                if (!lower.includes(q)) return;
+                const label=button.firstElementChild;label.replaceChildren();
+                let start=0,index;
+                while(q && (index=lower.indexOf(q,start))>=0){
+                    label.append(text.slice(start,index),element('mark',text.slice(index,index+q.length)));start=index+q.length;
+                }
+                label.append(text.slice(start));list.append(button);
+            });
+            if (!list.children.length) list.append(element('p','No matching campaigns.'));
+        };
+        picker.append(summary,search,option,list);
+        search.oninput=filter;
+        picker.ontoggle=()=>{if(picker.open)search.focus();};
+        picker.onkeydown=e=>{
+            if(e.key==='Escape'){e.stopPropagation();picker.open=false;summary.focus();}
+            if(e.target===search && e.key==='Enter')list.querySelector('button')?.click();
+        };
+        filter();return picker;
+    }
     function resultStatus(result) {
+        if (result.linkScope?.state==='checking') return 'Checking links…';
+        if (result.linkScope?.state==='incomplete') return 'Check links';
+        if (result.sharedWith?.length || result.linkScope?.state==='deferred') return 'Shared campaign';
+        if (monthlyView) {
+            const diffs=result.months?.filter(r=>Math.abs(r.delta)>1)||[];
+            if (diffs.length) return deltaText(diffs[0],result.currency)+(diffs.length>1?' +'+(diffs.length-1):'');
+            if (!result.months?.length || result.months.some(r=>r.delta==null)) return result.months?.some(r=>r.status==='Pending')?'Pending':'Incomplete';
+            return 'Matched';
+        }
         if (result.upweightPlan?.pending.some(item => item.risk)) return 'Possible duplicate upweight';
         if (result.upweightReview) return 'Verify upweight';
+        if (result.metaBudget!=null && result.budget!=null && result.currency===result.prismaCurrency) {
+            const delta=Math.round(result.metaBudget*100)-Math.round((result.metaComparisonBudget??result.budget)*100);
+            if (delta) return 'Budget '+money(Math.abs(delta)/100,result.currency)+(delta>0?' over':' under');
+        }
+        if (result.totalSpend!=null && result.budget!=null && result.currency===result.prismaCurrency && Math.round(result.totalSpend*100)-Math.round(result.budget*100)>1) return money(result.totalSpend-result.budget,result.currency)+' over';
+        if (result.findings?.some(s=>s.startsWith('Meta flight'))) return 'Dates differ';
+        if (result.findings?.some(s=>s.startsWith('Monthly spend '))) return 'Monthly difference';
         if (result.findings?.length || result.warnings?.length) return 'Needs review';
         if (result.upweightPlan?.pending.length) return 'Upweight pending';
-        return 'No issues found';
+        return 'Matched';
     }
     function closePanel(options) {
         const host = panelHost;
@@ -163,9 +376,10 @@
         panelBody.replaceChildren();
         const record = records[openCampaign];
         panelCheck.disabled = checking;
+        panelCheck.setAttribute('aria-busy',String(checking));
         panelCheck.textContent = checking ? 'Checking…' : 'Check again';
-        panelActions.replaceChildren(panelCheck);
-        panelStatus.textContent = checking ? 'Reading current Prisma bookings and Meta data…' : record?.error || (record?.checkedAt ? `${record.linkFailures?.length ? 'Partial check' : 'Last successful check'}: ${new Date(record.checkedAt).toLocaleString('en-GB')}` : 'Ready to check this campaign.');
+        panelActions.replaceChildren();
+        panelStatus.textContent = checking && record?.results?.some(r=>r.linkScope?.state==='checking') ? 'Current campaign checked' : (!checking && record?.error) || (record?.checkedAt ? `${record.linkFailures?.length ? 'Partial check' : 'Last successful check'}: ${new Date(record.checkedAt).toLocaleString('en-GB')}` : checking?'Checking campaign…':'Ready to check this campaign.');
         const context = panelHost.shadowRoot.querySelector('.footer-context');
         if (context) context.textContent = record?.monitor ? 'Monitoring every 30 minutes · requires Chrome and access.' : 'One-off check · nothing is monitored automatically.';
         if (!record) return;
@@ -203,18 +417,24 @@
         if (results.length || failures.length) {
             const overview = element('div', '', 'overview');
             overview.append(element('strong', `${results.length} ${record.error ? 'saved results' : 'checked'}${failures.length ? ' · '+failures.length+' unavailable' : ''}${results.some(item => item.upweightPlan || item.upweightReview) ? ' · '+results.filter(item => item.upweightPlan || item.upweightReview).length+' pending upweight(s)' : ''}`));
-            panelBody.append(overview);
-            if (selectedMeta === null || !results.some(item => item.campaignId === selectedMeta) && selectedMeta !== '') selectedMeta = results[0]?.campaignId || '';
-            results.forEach(result => {
+            if(results.length===1 && (results[0].upweightPlan||results[0].upweightReview))
+                overview.append(' · ',element('span',resultStatus(results[0]),'campaign-state'));
+            if (results.length<=2 || failures.length) panelBody.append(overview);
+            if (results.length===1 || selectedMeta === null || !results.some(item => item.campaignId === selectedMeta) && selectedMeta !== '') selectedMeta = results[0]?.campaignId || '';
+            const options=[];
+            if (results.length>1) results.forEach(result => {
                 const row = element('button', '', 'campaign-row' + (selectedMeta === result.campaignId ? ' selected' : ''));
                 row.type = 'button'; row.setAttribute('aria-expanded', String(selectedMeta === result.campaignId));
                 row.setAttribute('aria-controls','ops-meta-selected-detail');
                 row.setAttribute('aria-label',`${result.name || result.campaignId} · ${resultStatus(result)}`);
                 row.append(element('span',campaignLabel(result),'campaign-name'),element('span',resultStatus(result),'campaign-state'));
-                row.addEventListener('click', () => { selectedMeta = selectedMeta === result.campaignId ? '' : result.campaignId; renderPanel(); [...panelBody.querySelectorAll('.campaign-row')].find(item => item.dataset.campaignId === result.campaignId)?.focus(); });
+                row.addEventListener('click', () => { selectedMeta = results.length<=2 && selectedMeta === result.campaignId ? '' : result.campaignId; renderPanel(); if(results.length>2){panelBody.querySelector('.picker summary')?.focus();return;} [...panelBody.querySelectorAll('.campaign-row')].find(item => item.dataset.campaignId === result.campaignId)?.focus(); });
                 row.dataset.campaignId = result.campaignId;
-                panelBody.append(row);
+                const state=row.lastElementChild;
+                state.classList.add(state.textContent==='Matched'?'good':/over|higher|duplicate/.test(state.textContent)?'risk':'review');
+                if(results.length>2) options.push({button:row,result}); else panelBody.append(row);
             });
+            if(options.length) panelBody.append(campaignPicker(options));
             failures.forEach(failure => {
                 const card = element('section','','link-failure');
                 card.append(element('strong',`Meta ${failure.campaignId} · unavailable`),element('p',failure.message,'warning'),element('p',failure.checkedAt ? `Last successful check: ${new Date(failure.checkedAt).toLocaleString('en-GB')}. No current comparison for this link.` : 'No current comparison for this link.','note'));
@@ -223,7 +443,7 @@
         }
         results.filter(result => result.campaignId === selectedMeta).forEach(result => {
             const card = element('article', '', 'card'); card.id = 'ops-meta-selected-detail';
-            card.append(element('h3', campaignLabel(result)), element('p', `Meta ${result.campaignId} · ${result.timezone || 'Account timezone unavailable'}`, 'note'));
+            card.append(element('h3', result.name || result.campaignId), element('p', `Meta ${result.campaignId} · ${result.timezone || 'Account timezone unavailable'}`, 'note'));
             const accountId = String(result.accountId || '').replace(/^act_/, '');
             if (/^\d+$/.test(accountId) && /^\d+$/.test(String(result.campaignId || ''))) {
                 const link = element('a', 'Open in Meta ↗', 'meta-campaign-link');
@@ -242,7 +462,8 @@
             }
 
             if (result.deliveryReview) card.append(element('p', 'Linked campaign needs review · no recorded delivery', 'finding'));
-            card.append(comparison(result));
+            if (result.linkScope) card.append(sharedPanel(result));
+            addViews(card,result,record);
             if (result.upweightPlan || result.upweightReview) card.append(upweightPreview(result));
             const metrics = element('div', '', 'metrics');
             [
@@ -254,18 +475,20 @@
                 metrics.append(metric);
             });
             const delivery = result.delivery;
-            if (delivery) card.append(element('p', `Meta: ${delivery.status || 'Unknown status'} · ${delivery.lastSpendDate ? 'last recorded spend '+dateLabel(delivery.lastSpendDate) : 'no spend recorded in available history'} · spend outside booking dates: ${money(result.outsideSpend,result.currency)}`, 'delivery note'));
+            if (delivery) card.append(element('p',deliveryLabel(result)+(delivery.lastSpendDate?' · last recorded spend '+dateLabel(delivery.lastSpendDate):' · no spend recorded in available history'),'delivery note'));
             else card.append(element('p',`Spend outside booking dates: ${money(result.outsideSpend,result.currency)}`,'delivery note'));
             if (result.dailyBudgets?.length) card.append(element('p', `Meta daily budget(s): ${result.dailyBudgets.map(value => money(value, result.currency)).join(', ')}. Daily budgets are not compared to a total booking.`, 'note'));
             // These findings are now expressed by the values and deltas in the comparison.
-            result.findings.filter(message => !/^Possible duplicate upweight:|^Flight dates differ:|^Meta lifetime budget is (higher|lower) than booked net media\.$|^Meta spend exceeds the selected Prisma net media budget\.$/.test(message)).forEach(message => card.append(element('p', message, 'finding')));
+            if (!result.sharedWith?.length && result.outsideSpend>0) card.append(element('p',money(result.outsideSpend,result.currency)+' outside booking dates · '+result.outsideDays.length+(result.outsideDays.length===1?' day':' days'),'finding'));
+            result.findings.filter(message => !(result.outsideSpend>0 && message.startsWith('Meta flight extends')) && !/^Monthly spend |^Meta has spend outside|^Possible duplicate upweight:|^Flight dates differ:|^Meta lifetime budget is (higher|lower) than booked net media\.$|^Meta spend exceeds the selected Prisma net media budget\.$/.test(message)).forEach(message => card.append(element('p', message, 'finding')));
             result.warnings.filter(message => !result.upweightReview || !message.startsWith('Upweight preflight unavailable:')).forEach(message => card.append(element('p', message, 'warning')));
             (result.notes || []).filter(message => !/^(Flight dates differ:|Checks cover this Prisma|Package budget is a soft)/.test(message)).forEach(message => card.append(element('p', message, 'note')));
-            if (!result.findings.length && !result.warnings.length && !result.upweightPlan && !result.upweightReview) card.append(element('p', 'No issues found within the verified booking scope.'));
+            if ((!result.linkScope || result.linkScope.state==='combined') && !monthlyView && !result.findings.length && !result.warnings.length && !result.upweightPlan && !result.upweightReview) card.append(element('p', 'No issues found within the verified booking scope.'));
             (result.candidates || []).forEach(candidate => card.append(possibleCampaign(candidate, openCampaign)));
             if (result.lastChange) card.append(element('p', `Last Meta budget/date change detected: ${new Date(result.lastChange.detectedAt).toLocaleString('en-GB')}. Previous lifetime budget: ${money(result.lastChange.previousLifetimeBudget, result.currency)}.`, 'note'));
             const details = element('details');
             details.append(element('summary', 'Booking details and data sources'));
+            if (delivery) details.append(element('p','Meta status: '+delivery.status,'note'));
             details.append(element('p',result.name || result.campaignId,'note'));
             if (result.upweightPlan) details.append(element('p','Projection assumes start-date order. Recheck before trafficking.','note'));
             if (result.checkedAt) details.append(element('p', `Link refreshed ${new Date(result.checkedAt).toLocaleString('en-GB')}`, 'note'));
@@ -280,17 +503,18 @@
             (result.packageSources || []).forEach(source => details.append(element('p', `Package limit: Prisma ${source.placementNumber} (${source.field}).`, 'note')));
             details.append(element('p', 'Spend uses available Meta history in the account timezone. Older unavailable history is not checked.', 'note'));
             details.append(element('p', 'Monitoring requires Chrome, a Prisma session and valid Meta access.', 'note'));
+            if (result.linkScope?.state==='combined') details.append(element('p','Meta spend counted once across the listed placements.','scope note'));
             card.append(details);
             panelBody.append(card);
         });
-        if (results.length) panelBody.append(element('p','Scope: this Prisma campaign. Other linked campaigns must be checked before confirming a discrepancy.','scope note'));
+
     }
-    async function runCheck(id) {
+    async function runCheck(id,forceLinks=false) {
         if (checking) return;
         checking = true;
         renderPanel();
         try {
-            const response = await chrome.runtime.sendMessage({ action: 'socialCampaignCheck', operation: 'check', campaignId: id });
+            const response = await chrome.runtime.sendMessage({ action: 'socialCampaignCheck', operation: 'check', campaignId: id, ...(forceLinks ? {forceLinks:true} : {}) });
             if (response?.status !== 'success' || !response.record) throw new Error(response?.message || 'Check unavailable. Reload Prisma and try again.');
             records[id] = response.record;
         } catch (error) {
@@ -308,6 +532,7 @@
         if (panelHost && openCampaign === id) { closePanel(); return; }
         closePanel({ immediate: true });
         hideTooltip();
+        monthlyView = /(?:ptb-ctx|route)=actualize/.test(location.hash);
         openCampaign = id;
         button.setAttribute('aria-expanded', 'true');
         panelHost = element('div');
@@ -328,7 +553,15 @@
         style.textContent += `.panel-heading{flex:1;min-width:180px}.status{margin:4px 0 0;padding:0;font-size:12px;font-weight:400}.primary-actions{margin-top:12px;gap:10px}.monitor-status{white-space:nowrap}.card{margin-top:12px;padding-top:12px}h3{margin-bottom:4px}p{margin:8px 0}.card>p.note{margin:6px 0}.comparison{margin:12px 0}.comparison caption{margin-bottom:6px}.comparison tbody th,.comparison tbody td{padding-top:10px;padding-bottom:10px}.metrics{margin-top:10px}.metric{padding:8px 10px}footer{margin-top:10px;padding-top:8px}@container(min-width:561px){.panel{padding:16px}.comparison tbody th,.comparison tbody td{padding-top:8px;padding-bottom:8px}}`;
         style.textContent += `.panel{display:flex;flex-direction:column;overflow:hidden;padding:0}.panel>header{padding:12px 20px 0;flex-shrink:0}.panel>.primary-actions{padding:0 20px 10px;margin-top:8px;flex-shrink:0}.panel-body{min-height:0;overflow:auto;padding:0 20px 7px;border-top:1px solid #dde5e9;overscroll-behavior:contain}.panel>footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0;padding:12px 20px;flex-shrink:0}.panel>footer .actions{gap:8px}.overview{padding:8px 0;font-size:12px}.campaign-row{width:100%;display:flex;justify-content:space-between;gap:12px;align-items:center;border:0;border-bottom:1px solid #dde5e9;border-radius:0;background:#fff;color:#183440;padding:7px 8px;text-align:left;font-size:12px;white-space:normal;min-height:38px}.campaign-row.selected{background:#f0f6f8;border-left:3px solid #165c72;padding-left:5px}.campaign-name{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.campaign-state{flex-shrink:0;color:#795b25;font-weight:400}.card{margin-top:0;padding-top:12px;border-top:0}.card>h3{font-size:14px}.comparison{margin:10px 0;font-size:12px}.comparison caption{font-size:13px;margin-bottom:4px}.comparison th,.comparison td{padding:6px 10px!important}.comparison .value-hint{margin-top:2px}.comparison .difference-value strong{font-weight:400}.date-note,.date-review{display:block}.date-note{color:#536875;font-weight:400}.date-review{color:#793d08;font-weight:600}.upweight{background:#fffbf3;border-color:#e6d8bc;border-left:2px solid #d7872a;margin:10px 0;padding:10px 12px}.upweight.risk{background:#fff5f5;border-color:#ba4b51}.upweight>h3{font-size:13px;color:#795b25}.upweight.risk>h3{color:#982a31}.upweight-values{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin:8px 0}.upweight-values span,.upweight-values strong{display:block}.upweight-values strong{font-size:14px;font-variant-numeric:tabular-nums}.projection{border-top:1px solid #eee5d6;padding-top:6px;font-size:12px}.upweight>p.note{font-size:11px;margin:4px 0}.delivery{font-size:11px}details{border-top:1px solid #dde5e9;padding-top:8px;margin-top:8px;font-size:12px}.scope{font-size:11px;margin:8px 0 0}.link-failure{padding:10px;border-left:3px solid #d7872a;background:#fff8ef;margin-top:8px;font-size:12px}@container(max-width:560px){.campaign-row{align-items:flex-start;flex-direction:column;gap:2px}.campaign-name{white-space:normal}.panel>header{padding:12px 14px 0}.panel>.primary-actions{padding:0 14px 10px}.panel-body{padding:0 14px 7px}.panel>footer{padding:10px 14px}.comparison tr{margin-bottom:6px}}`;
         style.textContent += `@media(min-width:700px) and (max-height:900px){.panel-body{padding-bottom:0}.panel>header{padding-top:10px}.panel>.primary-actions{margin-top:6px;padding-bottom:8px}.panel>footer{padding-top:8px;padding-bottom:8px}.overview{padding:6px 0}.campaign-row{min-height:30px;padding-top:5px;padding-bottom:5px}.card{padding-top:8px}.card>p.note{margin:4px 0}.card>.comparison{margin:6px 0}.card>.comparison caption{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.card>.comparison tbody tr:first-child .value-hint{display:none}.card>.comparison th,.card>.comparison td{padding-top:5px!important;padding-bottom:5px!important}.upweight{padding:8px 10px;margin:8px 0}.upweight-values{margin:6px 0}.upweight>p.note{margin:3px 0}.delivery{margin:6px 0}details{margin-top:6px;padding-top:6px}.scope{margin-top:6px}}`;
-        style.textContent += `.primary-actions .monitor-status{background:transparent;border:0;border-radius:3px;color:#536875;padding:3px 0;text-decoration:underline;text-underline-offset:3px;font-size:12px;white-space:nowrap}.primary-actions .monitor-status:hover{color:#165c72}`;
+        style.textContent += `.primary-actions .monitor-status{background:transparent;border:0;border-radius:3px;color:#536875;padding:3px 0;text-decoration:underline;text-underline-offset:3px;font-size:12px;white-space:nowrap}`;
+        style.textContent += '.text-action{color:#165c72;background:transparent;border:0;padding:4px 6px;text-decoration:underline}.panel-heading .status{display:inline}.refresh:disabled:before{content:"";display:inline-block;box-sizing:border-box;width:13px;height:13px;margin-right:6px;border-radius:50%;border:2px solid #c4dce3;border-top-color:#155972;animation:spin .75s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.refresh:disabled:before{animation:none}}.view-tabs{display:flex;flex-wrap:wrap;gap:6px;border-bottom:1px solid #dde5e9}.view-tabs button[aria-pressed=true]{border-bottom:3px solid #155972;font-weight:bold;text-decoration:none}.view-tabs button:last-child{margin-left:auto}.monthly{overflow:auto}.monthly table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}.monthly td,.monthly th{padding:8px;text-align:right;border-bottom:1px solid #dde5e9;white-space:nowrap}.monthly th:first-child,.monthly td[colspan]{text-align:left;white-space:normal}.monthly tr:has(button){cursor:pointer}.monthly .current th{box-shadow:inset 3px 0 #155972}.monthly .variance{background:#fff2df;color:#793d08}.monthly .prisma-value{background:#f0f6fa}.monthly .meta-value{background:#f5f2fa}.monthly tbody tr:last-child{font-weight:bold}.picker{padding:8px;border:1px solid #ccd9de;border-radius:5px}.picker input{width:100%;box-sizing:border-box;padding:7px;margin:6px 0}.matches{max-height:200px;overflow:auto}.matches .campaign-name{white-space:normal;overflow-wrap:anywhere}.matches mark{background:#ffe45c;color:#193644}.campaign-state.good{color:#12664b}.campaign-state.risk{color:#a12627}.card h3{overflow-wrap:anywhere}';
+        style.textContent += `.shared-scope{border-block:1px solid #d7e2e8;padding:7px 0;margin:8px 0;font-size:13px;font-variant-numeric:tabular-nums}
+            .shared-line{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;padding:2px 0}.shared-line>:last-child{margin-left:auto}
+            .view-tabs button,.card .upweight,.card .finding,.card .warning{border-radius:0}
+            .card .upweight{border:0;border-left:4px solid #b36b14}.picker summary{cursor:pointer;font-weight:600;padding:4px}
+            .picker input[type=checkbox]{width:auto;margin:0;accent-color:#155972}.name-option{display:flex;gap:6px;align-items:center;cursor:pointer;font-size:12px;margin:3px 0 6px}
+            .panel-heading .status{font-variant-numeric:tabular-nums}.refresh{min-width:106px}.picker .matches{max-height:min(32vh,300px)}`;
+        style.textContent += interactionStyles;
         const panel = element('section', '', 'panel');
         panel.setAttribute('role', 'dialog');
         panel.setAttribute('aria-label', `Meta campaign check ${id}`);
@@ -342,7 +575,8 @@
         const heading = element('div', '', 'panel-heading');
         heading.append(element('h2', `Meta check · ${id}`), panelStatus);
         header.append(heading, close);
-        panelCheck = element('button', 'Check again');
+        panelCheck = element('button', 'Check again','text-action refresh');
+        heading.append(panelCheck);
         panelCheck.type = 'button';
         panelCheck.addEventListener('click', () => runCheck(id));
         panelActions = element('div', '', 'actions primary-actions');
@@ -424,6 +658,7 @@
         button.addEventListener('mouseleave', delayHideTooltip);
         button.addEventListener('blur', hideTooltip);
         button.style.cssText = 'padding:3px 9px;border:1px solid #a8bac5;border-radius:4px;background:#fff;color:#17455b;cursor:pointer;font:inherit;white-space:nowrap;pointer-events:auto';
+        launcherHover(button, '#e6f2f6');
         button.addEventListener('click', () => openPanel(button));
         container.appendChild(button);
     }
@@ -501,6 +736,7 @@
         monitorHost.style.cssText = `position:fixed;z-index:2147483646;top:${Math.max(12,rect.bottom+8)}px;left:${Math.max(12,Math.min(rect.right-width,window.innerWidth-width-12))}px;width:${width}px;pointer-events:auto`;
         const root = monitorHost.attachShadow({mode:'open'}), style = element('style');
         style.textContent = ':host{font:13px/1.45 system-ui,sans-serif;color:#183440}.panel{background:white;border:1px solid #bbccd6;border-radius:12px;box-shadow:0 8px 36px #18344033;max-height:calc(100vh - 100px);display:flex;flex-direction:column;opacity:0;transform:translateY(-8px) scale(.985);transform-origin:top right;transition:opacity 180ms ease-out,transform 200ms cubic-bezier(.22,1,.36,1)}.panel.is-open{opacity:1;transform:none}header,footer{padding:14px 18px;flex-shrink:0}header,.actions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}h2{font-size:18px;margin:0}h3{font-size:14px;margin:0;overflow-wrap:anywhere}p{margin:6px 0}.note,.summary{font-size:12px;color:#536875}.summary{margin:4px 0 0}.body{overflow:auto;min-height:0;padding:0 18px}.monitor-row{padding:14px 0;border-top:1px solid #dde5e9}.review{color:#793d08}.issue{font-size:12px;overflow-wrap:anywhere}.actions{justify-content:flex-start;margin-top:10px}button,a{font:inherit;white-space:nowrap}button{padding:7px 10px;border:1px solid #165c72;border-radius:5px;background:#165c72;color:#fff;cursor:pointer}.secondary{background:white;color:#165c72}button:disabled{opacity:.55;cursor:wait}a{color:#165c72}summary{cursor:pointer}footer{border-top:1px solid #dde5e9}button:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid #e5a641;outline-offset:2px}@media(prefers-reduced-motion:reduce){.panel{transition:none}}';
+        style.textContent += interactionStyles;
         const panel = element('section','','panel'); panel.setAttribute('role','dialog'); panel.setAttribute('aria-label','Meta Monitoring');
         const header = element('header'), title = element('div'), close = element('button','Close','secondary');
         close.type = 'button'; close.addEventListener('click',() => {closeMonitoring();monitorButton?.focus();});
@@ -532,6 +768,7 @@
             closeMonitoring(true);
             monitorButton?.remove();monitorButton=element('button');monitorButton.id='ops-meta-monitoring';monitorButton.type='button';
             monitorButton.style.cssText='display:inline-flex;align-items:center;gap:6px;padding:4px 8px;margin:0 8px;border:0;border-radius:4px;background:transparent;color:inherit;font:inherit;font-size:12px;white-space:nowrap;cursor:pointer;pointer-events:auto';
+            launcherHover(monitorButton, 'rgba(255,255,255,0.14)');
             monitorButton.setAttribute('aria-haspopup','dialog');monitorButton.setAttribute('aria-expanded',String(Boolean(monitorHost)));
             monitorButton.addEventListener('click',event=>{event.stopPropagation();openMonitoring();});anchor.parentElement.insertBefore(monitorButton,anchor);
         }
@@ -539,9 +776,23 @@
         monitorButton.textContent=`Meta Monitoring${review ? ` · ${review} to review` : ''}`;
         monitorButton.setAttribute('aria-label',monitorButton.textContent);
     }
+    let startupTimer;
+    function checkWhileLoading() {
+        clearTimeout(startupTimer);
+        if (!window.opsToolshedExtensionState?.isActive() || !location.hash.includes('campaign-id=CP')) return;
+        let attempts = 0;
+        function retry() {
+            if (document.getElementById('ops-social-campaign-check')) return;
+            reconcile();
+            if (++attempts < 5) startupTimer = setTimeout(retry, 250);
+        }
+        startupTimer = setTimeout(retry, 250);
+    }
+    window.addEventListener('hashchange', checkWhileLoading);
     window.opsToolshedExtensionState?.subscribe(active => {
         clearInterval(interval);
         reconcile();
+        checkWhileLoading();
         if (active) interval = setInterval(reconcile, 1500);
     });
     window.addEventListener('resize', () => { hideTooltip(); closePanel(); closeMonitoring(true); });
@@ -557,7 +808,13 @@
     });
     chrome.storage.local.get('socialCampaignChecks').then(data => { records = data?.socialCampaignChecks || {}; reconcile(); }).catch(() => {});
     chrome.storage.onChanged.addListener((changes, area) => {
-        if (area !== 'local' || !changes.socialCampaignChecks) return;
+        if (area !== 'local') return;
+        const preview=changes['socialPreview:'+openCampaign]?.newValue;
+        if (checking && preview && preview.campaignId===openCampaign) {
+            records={...records,[openCampaign]:preview};
+            renderPanel();
+        }
+        if (!changes.socialCampaignChecks) return;
         records = changes.socialCampaignChecks.newValue || {};
         reconcile();
         if (!checking) renderPanel();

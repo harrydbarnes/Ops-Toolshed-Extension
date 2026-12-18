@@ -479,7 +479,7 @@ async function discoverTracker(request, fallbackReason = '', sheetSource = {}) {
         const previous=stored[key];
         const history = Array.isArray(stored.campaignHistoryEntries) ? stored.campaignHistoryEntries : [];
         const eligible = new Map();
-        history.slice().sort((a,b)=>(b.lastVisitedAt||0)-(a.lastVisitedAt||0)).forEach(entry=>{
+        history.toSorted((a,b)=>(b.lastVisitedAt||0)-(a.lastVisitedAt||0)).forEach(entry=>{
             const date=new Date(entry.lastVisitedAt);
             const parts=Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/London',year:'numeric',month:'2-digit'}).formatToParts(date) : [];
             const month=`${parts.find(part=>part.type==='year')?.value}-${parts.find(part=>part.type==='month')?.value}`;

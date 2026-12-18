@@ -317,14 +317,16 @@ p { margin: 0; }
 
 .guide-card-shell {
     position: relative;
-    max-height: 100px;
-    transition: opacity 220ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1), max-height 240ms ease, margin 240ms ease;
+    interpolate-size: allow-keywords;
+    block-size: auto;
+    transition: opacity 220ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1), block-size 240ms ease, margin 240ms ease;
 }
 
 .guide-card-shell .guide-card { padding-right: 46px; }
 
 .guide-card-shell.is-removing-favourite {
-    max-height: 0;
+    overflow: hidden;
+    block-size: 0;
     margin-block: -4px;
     opacity: 0;
     transform: translateX(18px) scale(0.98);

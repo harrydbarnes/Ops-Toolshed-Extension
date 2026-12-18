@@ -22,6 +22,43 @@
         if (result?.status !== 'success') throw new Error(result?.message || 'Campaign check unavailable.');
         return result;
     }
+    function linkedSection(item) {
+        const scope=item.linkScope, combined=scope.state==='combined';
+        const section=text('section','','linked-placements');
+        section.append(text('strong',combined?'Combined Prisma placements':'Current campaign only'));
+        for(const b of item.bookings) {
+            const cp=b.prismaId||selected;
+            const row=text('p',''),link=text('a',cp);
+            if (/^CP[A-Z0-9]{3,20}$/.test(cp)) {
+                link.href='https://go.mediaocean.com/campaign-management/#osAppId=prsm-cm-spa&osPspId=prsm-cm-plan-to-buy&campaign-id='+cp+'&ptb-mod=buy&ptb-ctx=digital&route=online';
+                link.target='_blank';link.rel='noopener noreferrer';
+            }
+            row.append(link,' · '+b.placementNumber+' · '+money(b.budget,b.currency));
+            section.append(row);
+        }
+        if (!combined) {
+            section.append(text('p','Additional placements · '+scope.extra.join(', ')));
+            const action=text('button',scope.state==='checking'?'Checking linked placements…':'Check linked campaigns','secondary');
+            action.disabled=busy;
+            action.onclick=()=>check(selected,true);
+            section.append(action);
+        } else if (item.months?.length) {
+            const details=text('details',''), table=text('table','');
+            details.append(text('summary','Monthly comparison'));
+            const head=table.createTHead().insertRow();
+            for (const name of ['Month','Prisma actual','Meta spend','Difference']) head.append(text('th',name));
+            const body=table.createTBody();
+            for (const m of item.months) {
+                const row=body.insertRow();
+                const diff=m.delta==null?(m.status==='Actualised'?'Unavailable':m.status):
+                    Math.abs(m.delta)<=1?'Matches':money(Math.abs(m.delta)/100,item.currency)+(m.delta>0?' higher':' lower');
+                for (const value of [m.month,m.actual==null?'Unavailable':money(m.actual,item.prismaCurrency),m.meta==null?'Unavailable':money(m.meta,item.currency),diff])
+                    row.insertCell().textContent=value;
+            }
+            const scroll=text('div','','table-scroll');scroll.append(table);details.append(scroll);section.append(details);
+        }
+        return section;
+    }
     function show(record) {
         const root = byId('result'); root.replaceChildren();
         if (!record) return;
@@ -71,6 +108,7 @@
                 });
                 card.lastElementChild.append(text('span',' · '),link);
             }
+            if (item.linkScope) card.append(linkedSection(item));
             const metrics = text('div','','metrics');
             [['Prisma net media booked',item.budget],['Prisma package soft limit',item.packageBudget],['Meta lifetime budget',item.metaBudget],['Meta spend (available history)',item.totalSpend],['Spend outside booked dates',item.outsideSpend]].forEach(([label,value])=> { const metric = text('div','','metric'); metric.append(text('span',label),text('strong', value == null && label === 'Prisma package soft limit' ? 'Not supplied' : money(value,label.startsWith('Prisma') ? item.prismaCurrency : item.currency))); metrics.append(metric); });
             card.append(metrics);
@@ -89,7 +127,7 @@
                 const change = item.lastChange;
                 card.append(text('p',`Last Meta budget/date change detected: ${new Date(change.detectedAt).toLocaleString('en-GB')}. Previous lifetime budget: ${money(change.previousLifetimeBudget,item.currency)}.${change.previousDailyBudgets.length ? ` Previous daily budget(s): ${change.previousDailyBudgets.map(value=>money(value,item.currency)).join(', ')}.` : ''} Previous flight: ${change.previousRanges.map(range=>`${range.start || 'Missing'} to ${range.end || 'Open / missing'}`).join('; ')}.`,'note'));
             }
-            if (!item.findings.length && !item.warnings.length) card.append(text('p','No issues found within the verified booking scope.'));
+            if (!item.findings.length && !item.warnings.length && (!item.linkScope || item.linkScope.state==='combined')) card.append(text('p','No issues found within the verified booking scope.'));
             (item.candidates || []).forEach(candidate => {
                 const section=text('section','','candidate');
                 section.append(text('h3','Possible delivering campaign'),text('p',candidate.name),text('p',candidate.evidence,'note'),text('p','Unconfirmed match · kept separate from the linked comparison.','warning'));
@@ -148,10 +186,10 @@
         }
     }
     async function load() { const storage=await chrome.storage.local.get(['socialCampaignChecks','campaignHistoryEntries']);records=storage.socialCampaignChecks || {};history=storage.campaignHistoryEntries || [];savedList(); }
-    async function check(id) {
+    async function check(id,forceLinks=false) {
         if (busy) return;
         selected=id.toUpperCase().trim(); byId('campaign').value=selected; busy=true;byId('check').disabled=true;savedList();byId('status').textContent='Reading current Prisma bookings and Meta data…';show(records[selected]);
-        try { const response=await send('check',{campaignId:selected});records[selected]=response.record;show(response.record);byId('status').textContent='Check finished. Review any differences below.'; }
+        try { const response=await send('check',{campaignId:selected,...(forceLinks?{forceLinks:true}:{})});records[selected]=response.record;show(response.record);byId('status').textContent='Check finished. Review any differences below.'; }
         catch(error) { byId('status').textContent=error.message;try { await load(); } catch (_) { /* Preserve the actionable check error. */ } records[selected]={...records[selected],error:error.message};show(records[selected]); }
         finally { busy=false;byId('check').disabled=false;show(records[selected]);savedList(); }
     }
@@ -159,6 +197,7 @@
     byId('check-form').addEventListener('submit',event=>{event.preventDefault();check(byId('campaign').value);});byId('search').addEventListener('input',()=>{page=0;savedList();});
     chrome.storage.onChanged.addListener((changes,area)=>{
         if(area==='sync'&&(changes.allFeaturesDisabled?.newValue === true || (changes.onboardingAudience && changes.onboardingAudience.newValue !== 'prisma'))) location.reload();
+        if(area==='local' && busy && changes['socialPreview:'+selected]?.newValue) show(changes['socialPreview:'+selected].newValue);
         if(area==='local' && changes.socialCampaignChecks && !busy) { records=changes.socialCampaignChecks.newValue || {};savedList();if(selected)show(records[selected]); }
     });
     const campaign=new URLSearchParams(location.search).get('campaign'); if (/^CP[A-Z0-9]{3,20}$/.test(campaign || '')) await check(campaign);

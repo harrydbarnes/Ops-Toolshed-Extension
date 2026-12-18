@@ -243,6 +243,33 @@ describe('popup DOM initialization', () => {
         } finally { window.close(); }
     });
 
+    test('ignores IME composition Enter keydowns on the campaign input', () => {
+        const dom = new JSDOM(fs.readFileSync(path.resolve(__dirname, '../popup.html'), 'utf8'), {
+            runScripts: 'outside-only', url: 'chrome-extension://test/popup.html'
+        });
+        const { window } = dom;
+        const sendMessage = jest.fn((message, callback) => callback({ status: 'success' }));
+        window.chrome = {
+            runtime: { getManifest: () => ({ version: '1.9' }), getURL: file => file, sendMessage },
+            tabs: { create: jest.fn() },
+            storage: { sync: { get: (keys, callback) => callback({}) }, onChanged: { addListener: jest.fn() } }
+        };
+        try {
+            window.eval(readScript(path.resolve(__dirname, '../popup-shortcuts.js')));
+            window.eval(readScript(path.resolve(__dirname, '../popup.js')));
+            window.document.dispatchEvent(new window.Event('DOMContentLoaded'));
+            const input = window.document.getElementById('campaignId');
+            input.value = 'D12345678';
+
+            input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', isComposing: true, cancelable: true }));
+            input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, cancelable: true }));
+            expect(sendMessage).not.toHaveBeenCalled();
+
+            input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', cancelable: true }));
+            expect(sendMessage).toHaveBeenCalledWith({ action: 'performDNumberSearch', dNumber: 'D12345678' }, expect.any(Function));
+        } finally { window.close(); }
+    });
+
     test('wires launcher actions while settings reads are still pending and without the feature catalogue', () => {
         const dom = new JSDOM(fs.readFileSync(path.resolve(__dirname, '../popup.html'), 'utf8'), {
             runScripts: 'outside-only', url: 'chrome-extension://test/popup.html'

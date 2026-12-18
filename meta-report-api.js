@@ -158,12 +158,15 @@
             return rows;
         }
 
+        const snapshotAccounts = new Map();
         async function getCampaignSnapshot(campaignId) {
             const id = cleanId(campaignId);
             if (!/^\d+$/.test(id)) throw new Error('Invalid Meta campaign ID.');
             const campaign = await request(id, { fields: 'id,account_id,name,start_time,stop_time,status,effective_status,configured_status,buying_type,created_time,source_campaign_id,daily_budget,lifetime_budget,updated_time,is_adset_budget_sharing_enabled,is_budget_schedule_enabled' });
+            const accountKey = cleanId(campaign.account_id);
+            if (!snapshotAccounts.has(accountKey)) snapshotAccounts.set(accountKey, getAccountMetadata(accountKey));
             const [account, adSets, dailySpend] = await Promise.all([
-                getAccountMetadata(campaign.account_id),
+                snapshotAccounts.get(accountKey),
                 requestAll(`${id}/adsets`, { fields: 'id,campaign_id,name,start_time,end_time,status,daily_budget,lifetime_budget,updated_time,is_budget_schedule_enabled', limit: 500 }),
                 requestAll(`${id}/insights`, { fields: 'campaign_id,date_start,date_stop,spend', level: 'campaign', date_preset: 'maximum', time_increment: 1, limit: 500 })
             ]);

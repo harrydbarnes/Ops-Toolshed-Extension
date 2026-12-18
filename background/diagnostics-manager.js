@@ -111,7 +111,7 @@ function shouldAggregateReconciliation(event) {
 
 function aggregateReconciliationEvent(events, event, now) {
     if (!shouldAggregateReconciliation(event)) return false;
-    const existing = [...events].reverse().find(item =>
+    const existing = events.findLast(item =>
         item?.source === event.source &&
         item?.operation === event.operation &&
         item?.outcome === event.outcome &&

@@ -407,10 +407,26 @@
             .filter(row => row.isGroup && row.groupLevel === 1 && isFacebookSupplier(row.name));
     }
 
+    function bookingRows(table) {
+        const rows = Array.from(table.querySelectorAll('tr'));
+        const { nameIndex } = getColumnIndexes(table, rows);
+        return rows.map(row => {
+            const cell = row.querySelector('.hierarchical-name') || row.children[nameIndex];
+            const groupLevel = getNumericClassValue(cell, /^hierarchical-level-group-(\d+)$/);
+            return { name: normalizeText(cell?.textContent), groupLevel, isGroup: groupLevel !== null };
+        });
+    }
+
     function hasFacebookBooking(root = document) {
         const table = getCanonicalTable(root);
         if (!table) return false;
-        const rows = getRows(table);
+        let rows = bookingRows(table);
+        // Horizontal virtualisation can leave Name only in the frozen pane.
+        if (!rows.some(row => row.name.toLowerCase() === 'media total') && !getSectionRange(rows, 'display')) {
+            const grid = table.closest('#grid-container_hot') || table.closest('.ht_master')?.parentElement;
+            const frozen = grid?.querySelector('.ht_clone_left .htCore, .ht_clone_inline_start .htCore');
+            if (frozen) rows = bookingRows(frozen);
+        }
         const displayRange = getSectionRange(rows, 'display');
         if (displayRange) return getFacebookSupplierRows(rows, displayRange).length > 0;
         // Actualise groups suppliers directly beneath Media total.

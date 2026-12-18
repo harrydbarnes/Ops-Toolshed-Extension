@@ -47,12 +47,65 @@ describe('Prisma Check Meta launcher',()=>{
         document.getElementById('ops-meta-monitoring').click();active=false;listener(false);
         expect(document.getElementById('ops-meta-monitoring')).toBeNull();expect(document.getElementById('ops-meta-monitoring-panel')).toBeNull();
     });
+    test('searches linked campaigns and copies the expanded monthly comparison',async()=>{
+        const results=['One','Two','Three'].map((name,index)=>({...resultFixture(),name,campaignId:String(index+1),
+            months:[{month:'2026-06',actual:100,meta:125,delta:2500,status:'Actualised',placements:[{number:'P1',actual:100,status:'Actualised'}]}]}));
+        const writeText=jest.fn().mockResolvedValue();
+        Object.defineProperty(window.navigator,'clipboard',{value:{writeText}});
+        chrome.runtime.sendMessage.mockResolvedValue({status:'success',record:{checkedAt:'2026-10-01',results}});
+        window.eval(script);document.getElementById('ops-social-campaign-check').click();
+        for(let i=0;i<8;i++)await Promise.resolve();
+        const root=document.getElementById('ops-social-campaign-panel').shadowRoot;
+        const input=root.querySelector('.picker input');input.value='TWo';input.oninput();
+        expect(root.querySelectorAll('.campaign-row')).toHaveLength(1);
+        expect(root.querySelector('mark').textContent).toBe('Two');
+        root.querySelector('.campaign-row').click();
+        root.querySelectorAll('.view-tabs button')[1].click();
+        expect(root.querySelector('.card h3').textContent).toBe('Two');
+        expect(root.querySelector('.campaign-state').textContent).toContain('£25.00 higher');
+        root.querySelector('.monthly button').click();
+        expect(root.querySelector('.monthly td[colspan]').parentElement.hidden).toBe(false);
+        root.querySelector('.view-tabs button:last-child').click();
+        expect(writeText).toHaveBeenCalledWith(expect.stringContaining('Jun 2026 | £100.00 | £125.00 | £25.00 higher'));
+    });
+    test('launcher hover clears on leave and both panels exclude disabled actions',async()=>{
+        document.body.insertAdjacentHTML('afterbegin','<nav><button class="toolshed-approval-banner-button">Campaign Approvals</button></nav>');
+        chrome.storage.local.get.mockResolvedValue({socialCampaignChecks:{CPOTHER:{monitor:true,results:[]}}});
+        window.eval(script);for(let i=0;i<8;i++)await Promise.resolve();
+        for(const id of ['ops-social-campaign-check','ops-meta-monitoring']){
+            const button=document.getElementById(id), initial=button.style.background;
+            button.dispatchEvent(new window.Event('mouseenter'));
+            expect(button.style.background).not.toBe(initial);
+            button.dispatchEvent(new window.Event('mouseleave'));
+            expect(button.style.background).toBe(initial);
+            button.click();
+            const panel=document.getElementById(id==='ops-meta-monitoring'?'ops-meta-monitoring-panel':'ops-social-campaign-panel');
+            expect(panel.shadowRoot.querySelector('style').textContent).toContain('button.secondary:enabled:hover');
+        }
+    });
     async function showResult(result) {
         chrome.runtime.sendMessage.mockResolvedValue({status:'success',record:{checkedAt:'2026-09-29T12:00:00Z',results:[result],unmatched:[]}});
         window.eval(script);document.getElementById('ops-social-campaign-check').click();
         for(let index=0;index<8;index++)await Promise.resolve();
         return document.getElementById('ops-social-campaign-panel').shadowRoot;
     }
+    test('opens each verified CP in a new tab and shows the owner in monthly details',async()=>{
+        const shadow=await showResult({...resultFixture(),linkScope:{state:'combined',extra:['P2']},
+            bookings:['CPTEST','CPOTHER'].map((prismaId,i)=>({prismaId,placementNumber:'P'+(i+1),budget:50,currency:'GBP',start:'2026-06-01',end:'2026-06-30'})),
+            months:[{month:'2026-06',meta:102,actual:100,status:'Actualised',delta:200,placements:[{prismaId:'CPOTHER',number:'P2',status:'Actualised',actual:50}]}]});
+        const links=shadow.querySelectorAll('.shared-line a');
+        expect(links).toHaveLength(2);
+        expect(links[1].href).toContain('campaign-id=CPOTHER&');
+        expect(links[1].target).toBe('_blank');
+        shadow.querySelectorAll('.view-tabs button')[1].click();
+        shadow.querySelector('.monthly button').click();
+        expect(shadow.querySelector('.monthly a').textContent).toBe('CPOTHER');
+    });
+    test('requests full linked checks from deferred results',async()=>{
+        const shadow=await showResult({...resultFixture(),linkScope:{state:'deferred',extra:['P2']}});
+        shadow.querySelector('.shared-line button').click();
+        expect(chrome.runtime.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({campaignId:'CPTEST',forceLinks:true}));
+    });
     test('removes excess bottom padding in shorter desktop windows while keeping the body scrollable',async()=>{
         const shadow=await showResult(resultFixture());
         const css=shadow.querySelector('style').textContent;
@@ -73,7 +126,7 @@ describe('Prisma Check Meta launcher',()=>{
         expect(shadow.querySelector('.card').textContent).toContain('Second linked campaign');expect(shadow.querySelectorAll('.card')).toHaveLength(1);
         expect(shadow.querySelectorAll('.campaign-row')[1].getAttribute('aria-expanded')).toBe('true');expect(chrome.runtime.sendMessage).toHaveBeenCalledTimes(calls);
         shadow.querySelectorAll('.campaign-row')[1].click();expect(shadow.querySelector('.card')).toBeNull();
-        expect(shadow.querySelector('.primary-actions button').textContent).toBe('Check again');
+        expect(shadow.querySelector('.panel-heading .refresh').textContent).toBe('Check again');
     });
     test('shows link failures separately without presenting a fresh comparison for them',async()=>{
         chrome.runtime.sendMessage.mockResolvedValue({status:'success',record:{checkedAt:'2026-09-29T12:00:00Z',results:[resultFixture()],unmatched:[],linkFailures:[{campaignId:'789',accountId:'456',message:'Token can read the account but reporting is unavailable.',checkedAt:'2026-09-28T12:00:00Z'}]}});
@@ -86,7 +139,8 @@ describe('Prisma Check Meta launcher',()=>{
         const result=resultFixture();result.delivery={status:'PAUSED',lastSpendDate:'2026-09-13'};
         result.bookings[0].integration={trafficked:false,control:'increment_budget'};
         const shadow=await showResult(result);
-        expect(shadow.querySelector('.delivery').textContent).toContain('PAUSED · last recorded spend 13 Sept 2026');
+        expect(shadow.querySelector('.delivery').textContent).toContain('last recorded spend 13 Sept 2026');
+        expect(shadow.querySelector('details').textContent).toContain('Meta status: PAUSED');
         expect(shadow.querySelector('details').textContent).toContain('Not trafficked · Increment budget');
         expect(shadow.querySelector('.panel-body')).not.toBeNull();expect(shadow.querySelector('.panel > footer')).not.toBeNull();
     });
@@ -227,6 +281,14 @@ describe('Prisma Check Meta launcher',()=>{
         dst.remove();tick();
         expect(window.getComputedStyle(button).marginLeft).toBe('8px');
     });
+    test('detects late Facebook rows before the regular interval',async()=>{
+        window.dstAssuranceFeature.hasFacebookBooking.mockReturnValue(false);
+        window.eval(script);
+        await new Promise(resolve=>window.setTimeout(resolve,0));
+        window.dstAssuranceFeature.hasFacebookBooking.mockReturnValue(true);
+        await new Promise(resolve=>window.setTimeout(resolve,310));
+        expect(document.getElementById('ops-social-campaign-check')).not.toBeNull();
+    });
     test('only shows for Facebook bookings and closes stale UI when the booking disappears',()=>{
         window.dstAssuranceFeature.hasFacebookBooking.mockReturnValue(false);window.eval(script);
         expect(document.getElementById('ops-social-campaign-check')).toBeNull();
@@ -245,7 +307,7 @@ describe('Prisma Check Meta launcher',()=>{
         expect(document.getElementById('ops-social-campaign-panel').shadowRoot.querySelector('[role="dialog"]')).not.toBeNull();
         for (let index=0;index<8;index++) await Promise.resolve();
         const actions=document.getElementById('ops-social-campaign-panel').shadowRoot.querySelector('.primary-actions');
-        expect([...actions.querySelectorAll('button')].map(button=>button.textContent)).toEqual(['Check again','Monitor this campaign','One-off · monitoring off']);
+        expect([...actions.querySelectorAll('button')].map(button=>button.textContent)).toEqual(['Monitor this campaign','One-off · monitoring off']);
         expect(actions.style.justifyContent).toBe('flex-start');
         expect(document.querySelectorAll('#ops-social-campaign-check')).toHaveLength(1);
         tick();expect(document.querySelectorAll('#ops-social-campaign-check')).toHaveLength(1);
@@ -300,7 +362,7 @@ describe('Prisma Check Meta launcher',()=>{
         expect(panel.classList.contains('is-open')).toBe(false);
         await new Promise(resolve=>window.setTimeout(resolve,10));
         expect(panel.classList.contains('is-open')).toBe(true);
-        host.shadowRoot.querySelector('header button').click();
+        host.shadowRoot.querySelector('header > button').click();
         expect(host.isConnected).toBe(true);expect(panel.classList.contains('is-open')).toBe(false);
         expect(panel.classList.contains('is-closing')).toBe(true);expect(host.style.pointerEvents).toBe('none');expect(host.inert).toBe(true);
         expect(button.getAttribute('aria-expanded')).toBe('false');

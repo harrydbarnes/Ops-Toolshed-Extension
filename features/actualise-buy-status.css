@@ -13,10 +13,42 @@
     vertical-align: middle;
     line-height: 1;
     white-space: nowrap;
+    cursor: default;
+}
+
+.toolshed-actualise-buy-status-indicator:focus-visible {
+    outline: 2px solid #2563eb;
+    outline-offset: 2px;
+    border-radius: 3px;
 }
 
 .toolshed-actualise-buy-status-icon {
     line-height: 1;
+}
+
+.toolshed-actualise-buy-status-tooltip {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 2147483647;
+    display: block;
+    width: max-content;
+    max-width: min(320px, calc(100vw - 16px));
+    box-sizing: border-box;
+    padding: 8px 10px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 6px;
+    background: #1f2937;
+    color: #fff;
+    box-shadow: 0 8px 20px rgba(15, 23, 42, 0.28);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.35;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    pointer-events: none;
 }
 
 #grid-container_hot .ht_clone_left td[id^="placementName-"].mo-icon-placement-right:has(.toolshed-actualise-buy-status-indicator) {

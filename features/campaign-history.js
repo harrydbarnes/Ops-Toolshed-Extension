@@ -2228,7 +2228,7 @@
             usedWidth = getResponsiveNavigationUsedWidth(allRecords, gap);
         });
 
-        const expandOrder = [...collapseOrder].reverse();
+        const expandOrder = collapseOrder.toReversed();
         expandOrder.forEach(record => {
             if (!record.element.classList.contains(OVERFLOW_COLLAPSED_CLASS)) return;
             const currentCount = allRecords.filter(candidate =>

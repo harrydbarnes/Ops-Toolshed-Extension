@@ -413,7 +413,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     function renderHeatmap(dailyStats, range) {
         const heatmapContainer = document.getElementById('heatmap');
         if (!heatmapContainer) return;
-        heatmapContainer.innerHTML = '';
+        heatmapContainer.replaceChildren();
 
         // Ensure JS Tooltip element exists
         let tooltip = document.getElementById('heatmap-tooltip');
@@ -564,7 +564,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
 
         if (chartContainer) {
-            chartContainer.innerHTML = '';
+            chartContainer.replaceChildren();
             days.forEach((day, index) => {
                 const stats = dayStats[index];
                 const percentage = maxCount > 0 ? (stats.total / maxCount) * 100 : 0;

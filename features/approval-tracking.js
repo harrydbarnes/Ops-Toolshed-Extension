@@ -150,7 +150,7 @@
         toast.className = 'toast-success toolshed-approval-toast';
         toast.style.pointerEvents = 'auto';
         toast.style.cursor = 'pointer';
-        toast.innerHTML = '';
+        toast.replaceChildren();
 
         const textSpan = document.createElement('span');
         textSpan.textContent = '✓ Campaign "' + displayName + '" Approved';

@@ -487,7 +487,7 @@ async function resolveTargetTab(requestedTabId) {
 
     const prismaTabs = await chrome.tabs.query({ url: 'https://*.mediaocean.com/*' });
     if (prismaTabs?.length) {
-        const sorted = [...prismaTabs].sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+        const sorted = prismaTabs.toSorted((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
         return sorted[0];
     }
     return null;

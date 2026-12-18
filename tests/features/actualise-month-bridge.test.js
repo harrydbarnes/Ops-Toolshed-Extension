@@ -261,4 +261,119 @@ describe('Actualise month bridge', () => {
             dom.window.close();
         }
     });
+
+    test('buffers early Actualise responses during startup until master feature state becomes active', async () => {
+        const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+            runScripts: 'dangerously',
+            url: 'https://groupmuk-prisma.mediaocean.com/campaign-management/#campaign-id=CP123&ptb-ctx=actualize&route=actualize&mos=2025-11-01'
+        });
+        try {
+            class FakeXHR extends dom.window.EventTarget {
+                open(method, url) {
+                    this.method = method;
+                    this.url = url;
+                }
+                send(body) {
+                    this.body = body;
+                    this.status = 200;
+                    this.responseText = JSON.stringify({
+                        nodes: [{
+                            fields: [{ id: 'month', value: '2025-11' }],
+                            nodes: [{ fields: [{ id: 'month', value: '2025-11' }, { id: 'placementNumber', value: 'P999' }, { id: 'buyStatus', value: 'PENDING' }] }]
+                        }]
+                    });
+                    this.dispatchEvent(new this.ownerDocument.defaultView.Event('load'));
+                }
+            }
+            FakeXHR.prototype.ownerDocument = dom.window.document;
+            dom.window.XMLHttpRequest = FakeXHR;
+            dom.window.document.documentElement.setAttribute('data-ops-toolshed-features-active', 'false');
+            dom.window.document.documentElement.setAttribute('data-ops-toolshed-features-resolved', 'false');
+
+            const messages = [];
+            dom.window.addEventListener('message', event => messages.push(event.data));
+            const nextBridgeMessage = () => new Promise((resolve, reject) => {
+                const onMessage = event => {
+                    if (event.data?.type !== 'ops-toolshed-actualise-month-data') return;
+                    dom.window.removeEventListener('message', onMessage);
+                    dom.window.clearTimeout(timeout);
+                    resolve();
+                };
+                const timeout = dom.window.setTimeout(() => {
+                    dom.window.removeEventListener('message', onMessage);
+                    reject(new Error('Actualise bridge did not publish buffered message'));
+                }, 1000);
+                dom.window.addEventListener('message', onMessage);
+            });
+            dom.window.eval(bridgeCode);
+
+            const xhr = new dom.window.XMLHttpRequest();
+            xhr.open('PUT', 'https://groupmuk-prisma.mediaocean.com/campaign-service/secure/campaign/1/queryservice/mediaplan/hybrid/actualize');
+            xhr.send(JSON.stringify({ filter: { filters: [{ fields: [{ id: 'month', value: '2025-11' }] }] } }));
+
+            await new Promise(resolve => dom.window.setTimeout(resolve, 25));
+            expect(messages.filter(m => m?.type === 'ops-toolshed-actualise-month-data')).toHaveLength(0);
+
+            const published = nextBridgeMessage();
+            dom.window.document.dispatchEvent(new dom.window.CustomEvent('ops-toolshed:master-feature-state', { detail: true }));
+            await published;
+
+            expect(messages).toContainEqual(expect.objectContaining({
+                source: 'ops-toolshed-actualise-month-bridge',
+                type: 'ops-toolshed-actualise-month-data',
+                detail: expect.objectContaining({
+                    campaignId: 'CP123',
+                    requestMonth: '2025-11',
+                    buyStatusRows: [{ placementNumber: 'P999', buyStatus: 'PENDING' }]
+                })
+            }));
+        } finally {
+            dom.window.close();
+        }
+    });
+
+    test('discards buffered early Actualise responses when master feature state resolves disabled', async () => {
+        const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+            runScripts: 'dangerously',
+            url: 'https://groupmuk-prisma.mediaocean.com/campaign-management/#campaign-id=CP123&ptb-ctx=actualize&route=actualize&mos=2025-11-01'
+        });
+        try {
+            class FakeXHR extends dom.window.EventTarget {
+                open(method, url) {
+                    this.method = method;
+                    this.url = url;
+                }
+                send(body) {
+                    this.body = body;
+                    this.status = 200;
+                    this.responseText = JSON.stringify({
+                        nodes: [{
+                            fields: [{ id: 'month', value: '2025-11' }],
+                            nodes: [{ fields: [{ id: 'month', value: '2025-11' }, { id: 'placementNumber', value: 'P999' }, { id: 'buyStatus', value: 'PENDING' }] }]
+                        }]
+                    });
+                    this.dispatchEvent(new this.ownerDocument.defaultView.Event('load'));
+                }
+            }
+            FakeXHR.prototype.ownerDocument = dom.window.document;
+            dom.window.XMLHttpRequest = FakeXHR;
+            dom.window.document.documentElement.setAttribute('data-ops-toolshed-features-active', 'false');
+            dom.window.document.documentElement.setAttribute('data-ops-toolshed-features-resolved', 'false');
+
+            const messages = [];
+            dom.window.addEventListener('message', event => messages.push(event.data));
+            dom.window.eval(bridgeCode);
+
+            const xhr = new dom.window.XMLHttpRequest();
+            xhr.open('PUT', 'https://groupmuk-prisma.mediaocean.com/campaign-service/secure/campaign/1/queryservice/mediaplan/hybrid/actualize');
+            xhr.send(JSON.stringify({ filter: { filters: [{ fields: [{ id: 'month', value: '2025-11' }] }] } }));
+
+            dom.window.document.dispatchEvent(new dom.window.CustomEvent('ops-toolshed:master-feature-state', { detail: false }));
+            await new Promise(resolve => dom.window.setTimeout(resolve, 25));
+
+            expect(messages.filter(m => m?.type === 'ops-toolshed-actualise-month-data')).toHaveLength(0);
+        } finally {
+            dom.window.close();
+        }
+    });
 });

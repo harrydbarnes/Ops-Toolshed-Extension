@@ -31,21 +31,30 @@ chrome.sidePanel?.onClosed?.addListener(info => isFeatureModeActive() && handleH
 
 // --- Alarms and Notifications ---
 
-featureModeReady.then(enabled => {
-  if (enabled) {
-    setupApprovalAlarm();
-    setupSocialCheckAlarm().catch(() => {});
-    chrome.alarms.create(FINANCE_TIMING_ALARM, { periodInMinutes: 2 });
-    void startAutomaticPoPolling().catch(() => {});
+(async () => {
+  try {
+    const enabled = await featureModeReady;
+    if (enabled) {
+      setupApprovalAlarm();
+      void setupSocialCheckAlarm().catch(() => {});
+      chrome.alarms.create(FINANCE_TIMING_ALARM, { periodInMinutes: 2 });
+      void startAutomaticPoPolling().catch(() => {});
+    } else {
+      await closeFeatureSurfaces();
+    }
+  } catch (error) {
+    console.error('Could not initialize background features:', error);
   }
-  else closeFeatureSurfaces();
-});
+})();
 
-chrome.runtime.onStartup?.addListener(() => {
-  expireDiagnosticsIfNeeded().catch(error => console.error('Could not expire Diagnostics Mode:', error));
-  refreshFeatureMode({ reloadTabs: true })
-    .then(enabled => enabled ? restoreFeatureResources() : closeFeatureSurfaces())
-    .catch(error => console.error('Could not restore feature mode on browser startup:', error));
+chrome.runtime.onStartup?.addListener(async () => {
+  try {
+    await expireDiagnosticsIfNeeded().catch(error => console.error('Could not expire Diagnostics Mode:', error));
+    const enabled = await refreshFeatureMode({ reloadTabs: true });
+    await (enabled ? restoreFeatureResources() : closeFeatureSurfaces());
+  } catch (error) {
+    console.error('Could not restore feature mode on browser startup:', error);
+  }
 });
 
 chrome.runtime.onInstalled.addListener(async (details) => {
@@ -66,43 +75,41 @@ chrome.runtime.onInstalled.addListener(async (details) => {
       .catch(error => console.error('Could not open first-run onboarding:', error));
   }
 
-  chrome.storage.sync.get([
-    'countPlacementsSelectedEnabled',
-    'swapAccountsEnabled',
-    'timesheetReminderEnabled',
-    'reminderDay',
-    'reminderTime'
-  ], (data) => {
-    if (chrome.runtime.lastError) {
-        console.error(`Error getting settings: ${chrome.runtime.lastError.message}`);
-        return;
-    }
-
+  try {
+    const data = (await chrome.storage.sync.get([
+      'countPlacementsSelectedEnabled',
+      'swapAccountsEnabled',
+      'timesheetReminderEnabled',
+      'reminderDay',
+      'reminderTime'
+    ])) || {};
     const defaults = {};
 
     if (data.countPlacementsSelectedEnabled === undefined) {
-        defaults.countPlacementsSelectedEnabled = true;
+      defaults.countPlacementsSelectedEnabled = true;
     }
 
     if (data.swapAccountsEnabled === undefined) {
-        defaults.swapAccountsEnabled = true;
+      defaults.swapAccountsEnabled = true;
     }
 
     if (data.reminderDay === undefined) {
-        defaults.reminderDay = 'Friday';
+      defaults.reminderDay = 'Friday';
     }
     if (data.reminderTime === undefined) {
-        defaults.reminderTime = '14:30';
+      defaults.reminderTime = '14:30';
     }
 
     if (Object.keys(defaults).length > 0) {
-        chrome.storage.sync.set(defaults);
+      await chrome.storage.sync.set(defaults);
     }
 
     if (data.timesheetReminderEnabled !== false) {
-      createTimesheetAlarm(data.reminderDay || defaults.reminderDay, data.reminderTime || defaults.reminderTime);
+      await createTimesheetAlarm(data.reminderDay || defaults.reminderDay, data.reminderTime || defaults.reminderTime);
     }
-  });
+  } catch (error) {
+    console.error(`Error getting settings: ${error?.message || error}`);
+  }
 });
 
 async function createTimesheetAlarm(day, time) {
@@ -202,8 +209,11 @@ async function createOffscreenDocument() {
       reasons: ['CLIPBOARD', 'AUDIO_PLAYBACK'],
       justification: 'Plays alarm sound and handles clipboard actions',
     });
-    await creating;
-    creating = null;
+    try {
+      await creating;
+    } finally {
+      creating = null;
+    }
   }
 }
 
@@ -385,11 +395,14 @@ const APPLEARN_NOOPENER_WINDOW_MS = 3000;
 const loadingMediaoceanTabs = new Map();
 let blockAppLearnPopupsEnabled = true;
 
-chrome.storage.sync.get({ blockAppLearnPopupsEnabled: true })
-    .then(data => {
+(async () => {
+    try {
+        const data = await chrome.storage.sync.get({ blockAppLearnPopupsEnabled: true });
         blockAppLearnPopupsEnabled = data.blockAppLearnPopupsEnabled !== false;
-    })
-    .catch(error => console.debug('Could not preload AppLearn popup setting:', error.message));
+    } catch (error) {
+        console.debug('Could not preload AppLearn popup setting:', error.message);
+    }
+})();
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== 'sync' || !changes.blockAppLearnPopupsEnabled) return;
@@ -440,9 +453,14 @@ function closeBlankAppLearnCandidate(tab) {
 
     // Do not wait for the blank tab to navigate to AppLearn: removing it in
     // the creation event prevents the visible flash reported on Prisma reload.
-    chrome.tabs.remove(tab.id)
-        .then(() => incrementAppLearnPopupBlockedStat())
-        .catch(error => console.debug('Could not close blank AppLearn popup candidate:', error.message));
+    void (async () => {
+        try {
+            await chrome.tabs.remove(tab.id);
+            await incrementAppLearnPopupBlockedStat();
+        } catch (error) {
+            console.debug('Could not close blank AppLearn popup candidate:', error.message);
+        }
+    })();
     return true;
 }
 
@@ -451,11 +469,13 @@ let appLearnPopupStatUpdate = Promise.resolve();
 function incrementAppLearnPopupBlockedStat() {
     // Recover the queue before scheduling the next update. Without this, one
     // rejected storage operation leaves the promise chain permanently rejected.
-    appLearnPopupStatUpdate = appLearnPopupStatUpdate.catch(() => undefined).then(async () => {
+    const previousUpdate = appLearnPopupStatUpdate;
+    appLearnPopupStatUpdate = (async () => {
+        await previousUpdate.catch(() => undefined);
         const data = await chrome.storage.local.get({ appLearnPopupsBlocked: 0 });
         const currentCount = Number(data.appLearnPopupsBlocked) || 0;
         await chrome.storage.local.set({ appLearnPopupsBlocked: currentCount + 1 });
-    });
+    })();
     return appLearnPopupStatUpdate;
 }
 
@@ -509,11 +529,21 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     const currentUrl = changeInfo.url || tab.url;
     const prismaRedirect = changeInfo.url && getLegacyPrismaRedirect(changeInfo.url);
     if (prismaRedirect) {
-        chrome.storage.sync.get({ legacyPrismaRedirectEnabled: true }, settings => {
-            if (chrome.runtime?.lastError || settings?.legacyPrismaRedirectEnabled !== false) {
-                chrome.tabs.update(tabId, { url: prismaRedirect });
+        void (async () => {
+            let redirectEnabled = true;
+            try {
+                const settings = await chrome.storage.sync.get({ legacyPrismaRedirectEnabled: true });
+                redirectEnabled = settings?.legacyPrismaRedirectEnabled !== false;
+            } catch {
+                redirectEnabled = true;
             }
-        });
+            if (!redirectEnabled) return;
+            try {
+                await chrome.tabs.update(tabId, { url: prismaRedirect });
+            } catch (error) {
+                console.debug('Could not redirect legacy Prisma tab:', error?.message || error);
+            }
+        })();
         return;
     }
     if (!isFeatureModeActive()) return;
@@ -529,24 +559,25 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
             .catch(error => console.error('Unexpected AppLearn popup check failure:', error));
 
         if (!chrome.runtime || !chrome.runtime.id) return;
-        chrome.storage.sync.get('addCampaignShortcutEnabled', (data) => {
-            if (chrome.runtime.lastError) {
-                console.error(`Error getting addCampaignShortcutEnabled setting: ${chrome.runtime.lastError.message}`);
-                return;
-            }
-            if (data.addCampaignShortcutEnabled !== false) {
-                if (changeInfo.url.includes('osMOpts=lb')) {
-                    const url = new URL(changeInfo.url);
-                    const hashParams = new URLSearchParams(url.hash.substring(1));
-                    if (hashParams.has('osMOpts')) {
-                        hashParams.delete('osMOpts');
-                        const newHash = hashParams.toString();
-                        url.hash = newHash ? `#${newHash}` : '';
-                        chrome.tabs.update(tabId, { url: url.toString() });
+        if (changeInfo.url.includes('osMOpts=lb')) {
+            void (async () => {
+                try {
+                    const data = await chrome.storage.sync.get('addCampaignShortcutEnabled');
+                    if (data?.addCampaignShortcutEnabled !== false) {
+                        const url = new URL(changeInfo.url);
+                        const hashParams = new URLSearchParams(url.hash.substring(1));
+                        if (hashParams.has('osMOpts')) {
+                            hashParams.delete('osMOpts');
+                            const newHash = hashParams.toString();
+                            url.hash = newHash ? `#${newHash}` : '';
+                            await chrome.tabs.update(tabId, { url: url.toString() });
+                        }
                     }
+                } catch (error) {
+                    console.error(`Error getting addCampaignShortcutEnabled setting: ${error?.message || error}`);
                 }
-            }
-        });
+            })();
+        }
     }
 });
 
@@ -615,9 +646,14 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     return;
   }
   if (areaName !== 'sync' || (!changes[MASTER_FEATURE_KEY] && !changes[AUDIENCE_KEY])) return;
-  refreshFeatureMode({ reloadTabs: true })
-    .then(enabled => enabled ? restoreFeatureResources() : closeFeatureSurfaces())
-    .catch(error => console.error('Could not apply the global feature mode:', error));
+  void (async () => {
+    try {
+      const enabled = await refreshFeatureMode({ reloadTabs: true });
+      await (enabled ? restoreFeatureResources() : closeFeatureSurfaces());
+    } catch (error) {
+      console.error('Could not apply the global feature mode:', error);
+    }
+  })();
 });
 
 // --- Exports for Testing ---

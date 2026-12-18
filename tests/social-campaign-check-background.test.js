@@ -24,6 +24,59 @@ describe('Opt-in background campaign checks',()=>{
         jest.spyOn(api,'createClient').mockReturnValue({getCampaignSnapshot:getSnapshot,verifyAccountAccess,getCampaignCandidates:getCandidates,getCampaignCreation:getCreation});
     });
     afterEach(()=>{jest.restoreAllMocks();delete global.fetch;});
+    function sharedFixture(ref, budget='15000', bad=false) {
+        const original=fetch.getMockImplementation();
+        const linked={total:1,nodes:[{fields:fields({id:'2',placementNumber:ref,placementType:'1',providerTypeId:'3',adserverInstanceId:'456',accountCode:bad?'22':'88',campaignIdOnExternalProvider:'99',placementCurrencyCode:'GBP',budgetPayableAmount:'50',flightStart:'2026-06-01',flightEnd:'2026-06-30'})}]};
+        getSnapshot.mockResolvedValue({...snapshot,campaign:{...snapshot.campaign,lifetime_budget:budget},
+            dailySpend:[{date_start:'2026-06-01',date_stop:'2026-06-01',spend:'90'}]});
+        fetch.mockImplementation(async(url,opts)=>{
+            const json=data=>({ok:true,json:async()=>data});
+            if(url.includes('/accounts/88/campaigns/99'))return json(['P1',ref,ref]);
+            if(url.endsWith('/home/search/'+ref))return json({campaignId:'CPOTHER',status:'SUCCESSFUL',excludedPlacement:false,matchedFields:{placementNumber:[ref]}});
+            if(url.endsWith('/publicforui/CPOTHER'))return json({publicId:'CPOTHER',agencyId:1,id:555});
+            if(url.endsWith('/555/queryservice/mediaplan/hybrid/rc'))return json(linked);
+            if(url.endsWith('/actualize')){
+                const other=url.includes('/555/');
+                return json({nodes:[{fields:fields({placementNumber:other?ref:'P1',month:'2026-06-01',payableActualCost:other?'30':budget==='10000'?'90':'60',actualizationIsActualized:true})}]});
+            }
+            return original(url,opts);
+        });
+    }
+    test('combines verified placements and monthly actuals once, and caches only ownership',async()=>{
+        sharedFixture('P3MBY4C');
+        const [result]=(await manager.checkSocialCampaign('CPTEST')).results;
+        expect(result).toMatchObject({coverage:true,budget:150,totalSpend:90,linkScope:{state:'combined'},months:[{actual:90,meta:90,delta:0}]});
+        expect(result.months[0].placements.map(p=>p.prismaId)).toEqual(['CPTEST','CPOTHER']);
+        expect(getSnapshot).toHaveBeenCalledTimes(1);
+        await manager.checkSocialCampaign('CPTEST');
+        expect(fetch.mock.calls.filter(([u])=>u.endsWith('/home/search/P3MBY4C'))).toHaveLength(1);
+        expect(fetch.mock.calls.filter(([u])=>u.endsWith('/publicforui/CPOTHER'))).toHaveLength(2);
+    });
+    test('defers a clean local check until requested and expands every monitored check',async()=>{
+        sharedFixture('PDEFER','10000');
+        expect((await manager.checkSocialCampaign('CPTEST')).results[0].linkScope.state).toBe('deferred');
+        expect(fetch.mock.calls.some(([u])=>u.includes('/home/search/'))).toBe(false);
+        expect((await manager.checkSocialCampaign('CPTEST',false,true)).results[0].budget).toBe(150);
+        storage.socialCampaignChecks.CPTEST.monitor=true;
+        expect((await manager.checkSocialCampaign('CPTEST',true)).results[0].linkScope.state).toBe('combined');
+    });
+    test('never adds a different Meta account or asserts a final variance on incomplete links',async()=>{
+        sharedFixture('POTHER','15000',true);
+        const [r]=(await manager.checkSocialCampaign('CPTEST')).results;
+        expect(r).toMatchObject({budget:100,coverage:false,linkScope:{state:'incomplete'}});
+        expect(r.months[0].delta).toBeNull();
+        expect(r.findings.join()).not.toContain('higher than');
+    });
+    test.each([[true,'0',1000],[false,'0',null],[true,null,null],[true,'9.99',1]])('checks monthly status %s and amount %s',async(flag,amount,delta)=>{
+        const original=fetch.getMockImplementation();
+        fetch.mockImplementation(async(url,opts)=>url.endsWith('/actualize')?{ok:true,json:async()=>({nodes:[{fields:fields({
+            placementNumber:'P1',month:'2026-06-01',payableActualCost:amount,actualizationIsActualized:flag
+        })}]})}:original(url,opts));
+        getSnapshot.mockResolvedValue({...snapshot,dailySpend:[{date_start:'2026-06-01',date_stop:'2026-06-01',spend:'10'}]});
+        const {results}=await manager.checkSocialCampaign('CPTEST');
+        expect(results[0].months[0].delta).toBe(delta);
+        expect(results[0].findings.some(s=>s.startsWith('Monthly spend'))).toBe(delta===1000);
+    });
     test('validation and disabled-feature failures both reject the returned promise', async () => {
         const failure = jest.fn();
         await manager.checkSocialCampaign('invalid').catch(failure);

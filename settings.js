@@ -1711,7 +1711,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     function updateTimesheetTimeOptions(day, preferredTime = null) {
         if (!reminderTimeSelect) return; 
         const currentSelectedTime = reminderTimeSelect.value; 
-        reminderTimeSelect.innerHTML = ''; 
+        reminderTimeSelect.replaceChildren(); 
         let startTime, endTime; 
         if (day === 'Friday') { startTime = 12 * 60; endTime = 17 * 60; } 
         else { startTime = 9 * 60; endTime = 17 * 60 + 30; } 

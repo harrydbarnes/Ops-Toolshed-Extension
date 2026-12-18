@@ -519,16 +519,23 @@ body.approvers-page {
     justify-content: center;
     gap: 10px;
     overflow: hidden;
-    transition: max-height 0.35s ease-in-out, opacity 0.2s ease-in-out 0.1s;
-    max-height: 0;
+    interpolate-size: allow-keywords;
+    transition: block-size 0.35s ease-in-out, opacity 0.2s ease-in-out 0.1s;
+    block-size: 0;
     opacity: 0;
     width: 100%;
 }
 
 .more-filters-container.is-expanded {
     margin-top: 10px; /* Add space when the container is open */
-    max-height: 1000px; /* Arbitrary large value to allow content to expand */
+    block-size: auto;
     opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .more-filters-container {
+        transition: none !important;
+    }
 }
 
 /* This is the container for the initially visible buttons */

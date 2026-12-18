@@ -116,6 +116,14 @@ describe('DST Assurance', () => {
             // Actualise has an extra expand/collapse column before Name and no Cost header.
             table.querySelectorAll('tr').forEach(row=>row.insertBefore(dom.window.document.createElement('td'),row.children[3]));
             expect(dom.window.dstAssuranceFeature.hasFacebookBooking()).toBe(true);
+            const frozen=dom.window.document.createElement('div');
+            frozen.className='ht_clone_left';
+            frozen.append(table.cloneNode(true));
+            table.closest('#grid-container_hot').append(frozen);
+            const original=table.innerHTML;
+            table.innerHTML='<tbody><tr><td>Finance</td></tr></tbody>';
+            expect(dom.window.dstAssuranceFeature.hasFacebookBooking()).toBe(true);
+            table.innerHTML=original;
             table.querySelectorAll('tr')[2].children[4].textContent='AMAZON | 000770';
             expect(dom.window.dstAssuranceFeature.hasFacebookBooking()).toBe(false);
         } finally {dom.window.close();}

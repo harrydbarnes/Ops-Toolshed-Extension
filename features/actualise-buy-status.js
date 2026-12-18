@@ -7,6 +7,10 @@
     const INDICATOR_CLASS = 'toolshed-actualise-buy-status-indicator';
     const INDICATOR_SELECTOR = `.${INDICATOR_CLASS}`;
     const INDICATOR_ICON_CLASS = 'toolshed-actualise-buy-status-icon';
+    const TOOLTIP_ID = 'toolshed-actualise-buy-status-tooltip';
+    const TOOLTIP_CLASS = 'toolshed-actualise-buy-status-tooltip';
+    const TOOLTIP_GAP_PX = 8;
+    const TOOLTIP_MARGIN_PX = 8;
     const PRIVATE_USE_GLYPH_PATTERN = /[\uE000-\uF8FF]/g;
     const BRIDGE_SOURCE = 'ops-toolshed-actualise-month-bridge';
     const BRIDGE_EVENT_TYPE = 'ops-toolshed-actualise-month-data';
@@ -15,9 +19,9 @@
     const STATUS_PRESENTATIONS = Object.freeze({
         SUCCESSFUL: { label: 'Successful', icon: 'fa-check-circle', className: 'successful', color: '--mo-success-dark-color' },
         SUCCESS: { label: 'Successful', icon: 'fa-check-circle', className: 'successful', color: '--mo-success-dark-color' },
-        PENDING: { label: 'Pending', icon: 'fa-clock-o', className: 'pending', color: '--mo-alert-color' },
-        PROCESSING: { label: 'Pending', icon: 'fa-clock-o', className: 'pending', color: '--mo-alert-color' },
-        IN_PROGRESS: { label: 'Pending', icon: 'fa-clock-o', className: 'pending', color: '--mo-alert-color' },
+        PENDING: { label: 'Pending', icon: 'fa-flag', className: 'pending', color: '--mo-alert-color' },
+        PROCESSING: { label: 'Pending', icon: 'fa-flag', className: 'pending', color: '--mo-alert-color' },
+        IN_PROGRESS: { label: 'Pending', icon: 'fa-flag', className: 'pending', color: '--mo-alert-color' },
         FAILED: { label: 'Failed', icon: 'fa-times-circle', className: 'failed', color: '--mo-error-dark-color' },
         ERROR: { label: 'Error', icon: 'fa-times-circle', className: 'failed', color: '--mo-error-dark-color' },
         UNSUCCESSFUL: { label: 'Failed', icon: 'fa-times-circle', className: 'failed', color: '--mo-error-dark-color' }
@@ -27,6 +31,8 @@
     let contextKey = '';
     let statusesByPlacementNumber = new Map();
     const statusSnapshotsByRow = new Map();
+    let activeTooltipOwner = null;
+    let tooltipEl = null;
 
     function getRouteParams() {
         return new URLSearchParams(window.location.hash.replace(/^#/, ''));
@@ -74,12 +80,31 @@
         return icon;
     }
 
-    function captureStatusCells(statusCells) {
+    function getPlacementNumber(nameCell, rowKey) {
+        const rowCell = nameCell.closest('tr')?.querySelector(`[id="placementNumber-${rowKey}"]`);
+        const placementCell = rowCell || document.querySelector(`${PLACEMENT_CELL_SELECTOR}[id="placementNumber-${rowKey}"]`);
+        return String(placementCell?.textContent || '').trim();
+    }
+
+    function readLiveStatusCell(statusCell) {
+        if (!statusCell) return null;
+        const sourceIcon = statusCell.querySelector('i.buy-status, img, svg');
+        return {
+            icon: sourceIcon ? cloneNativeIcon(sourceIcon) : null,
+            label: getStatusLabel(statusCell)
+        };
+    }
+
+    function captureStatusCells(statusCells, placementNumbersByRow) {
         statusCells.forEach((statusCell, rowKey) => {
-            const sourceIcon = statusCell.querySelector('i.buy-status, img, svg');
+            const snapshot = readLiveStatusCell(statusCell);
+            if (!snapshot?.icon) {
+                statusSnapshotsByRow.delete(rowKey);
+                return;
+            }
             statusSnapshotsByRow.set(rowKey, {
-                icon: sourceIcon ? cloneNativeIcon(sourceIcon) : null,
-                label: getStatusLabel(statusCell)
+                ...snapshot,
+                placementNumber: placementNumbersByRow.get(rowKey) || ''
             });
         });
     }
@@ -105,7 +130,7 @@
         const expectedMonth = (params.get('mos') || '').slice(0, 7);
         if (!isActualiseRoute() || !detail ||
             detail.campaignId !== (params.get('campaign-id') || '') ||
-            detail.requestMonth !== expectedMonth ||
+            (expectedMonth && detail.requestMonth !== expectedMonth) ||
             !Array.isArray(detail.buyStatusRows)) return;
 
         statusesByPlacementNumber = new Map();
@@ -119,7 +144,8 @@
         const pendingRows = detail.buyStatusRows.filter(row =>
             ['PENDING', 'PROCESSING', 'IN_PROGRESS'].includes(String(row?.buyStatus || '').trim().toUpperCase())
         ).map(row => ({ placementNumber: row.placementNumber }));
-        if (pendingRows.length && window.chrome?.runtime?.sendMessage) {
+        if (expectedMonth && detail.requestMonth === expectedMonth &&
+            pendingRows.length && window.chrome?.runtime?.sendMessage) {
             try {
                 const sent = chrome.runtime.sendMessage({ action: 'financeTimingObserve', campaignId: detail.campaignId,
                     month: expectedMonth, observedAt: detail.observedAt, rows: pendingRows });
@@ -130,17 +156,105 @@
         apply();
     }
 
-    function getPlacementNumber(nameCell, rowKey) {
-        const rowCell = nameCell.closest('tr')?.querySelector(`[id="placementNumber-${rowKey}"]`);
-        const placementCell = rowCell || document.querySelector(`${PLACEMENT_CELL_SELECTOR}[id="placementNumber-${rowKey}"]`);
-        return String(placementCell?.textContent || '').trim();
+    function hideTooltip() {
+        if (activeTooltipOwner) {
+            activeTooltipOwner.removeAttribute('aria-describedby');
+            activeTooltipOwner = null;
+        }
+        document.querySelectorAll(`[aria-describedby="${TOOLTIP_ID}"]`).forEach(element => {
+            element.removeAttribute('aria-describedby');
+        });
+        if (tooltipEl) {
+            tooltipEl.remove();
+            tooltipEl = null;
+        }
+        document.getElementById(TOOLTIP_ID)?.remove();
+    }
+
+    function positionTooltip(indicator, tooltip) {
+        const rect = indicator.getBoundingClientRect();
+        const bounds = tooltip.getBoundingClientRect();
+        const viewportWidth = document.documentElement?.clientWidth || window.innerWidth || 0;
+        const viewportHeight = document.documentElement?.clientHeight || window.innerHeight || 0;
+        let left = rect.left + (rect.width - bounds.width) / 2;
+        if (viewportWidth > 0 && bounds.width > 0) {
+            left = Math.max(
+                TOOLTIP_MARGIN_PX,
+                Math.min(left, viewportWidth - bounds.width - TOOLTIP_MARGIN_PX)
+            );
+        }
+        const belowTop = rect.bottom + TOOLTIP_GAP_PX;
+        const fitsBelow = viewportHeight <= 0 || belowTop + bounds.height <= viewportHeight - TOOLTIP_MARGIN_PX;
+        const aboveTop = rect.top - bounds.height - TOOLTIP_GAP_PX;
+        const top = fitsBelow
+            ? belowTop
+            : (aboveTop >= TOOLTIP_MARGIN_PX
+                ? aboveTop
+                : Math.max(TOOLTIP_MARGIN_PX, viewportHeight - bounds.height - TOOLTIP_MARGIN_PX));
+        tooltip.style.left = `${Math.round(left)}px`;
+        tooltip.style.top = `${Math.round(top)}px`;
+    }
+
+    function showTooltip(indicator) {
+        if (!initialized || !isActualiseRoute() || !indicator?.isConnected) {
+            hideTooltip();
+            return;
+        }
+        const text = String(indicator.getAttribute('aria-label') || '').trim();
+        if (!text) {
+            hideTooltip();
+            return;
+        }
+        hideTooltip();
+        const tooltip = document.createElement('div');
+        tooltip.id = TOOLTIP_ID;
+        tooltip.className = TOOLTIP_CLASS;
+        tooltip.setAttribute('role', 'tooltip');
+        tooltip.textContent = text;
+        (document.body || document.documentElement).appendChild(tooltip);
+        indicator.setAttribute('aria-describedby', TOOLTIP_ID);
+        activeTooltipOwner = indicator;
+        tooltipEl = tooltip;
+        positionTooltip(indicator, tooltip);
+    }
+
+    function handleMouseOver(event) {
+        const indicator = event.target?.closest?.(INDICATOR_SELECTOR);
+        if (indicator && !indicator.contains(event.relatedTarget)) {
+            showTooltip(indicator);
+        }
+    }
+
+    function handleMouseOut(event) {
+        const indicator = event.target?.closest?.(INDICATOR_SELECTOR);
+        if (indicator && indicator === activeTooltipOwner && !indicator.contains(event.relatedTarget)) {
+            hideTooltip();
+        }
+    }
+
+    function handleFocusIn(event) {
+        const indicator = event.target?.closest?.(INDICATOR_SELECTOR);
+        if (indicator) showTooltip(indicator);
+    }
+
+    function handleFocusOut(event) {
+        const indicator = event.target?.closest?.(INDICATOR_SELECTOR);
+        if (indicator && indicator === activeTooltipOwner) {
+            hideTooltip();
+        }
+    }
+
+    function handleKeyDown(event) {
+        if (event.key === 'Escape') hideTooltip();
     }
 
     function removeIndicator(indicator) {
+        if (indicator === activeTooltipOwner) hideTooltip();
         indicator.remove();
     }
 
     function removeIndicators(root = document) {
+        hideTooltip();
         root.querySelectorAll(INDICATOR_SELECTOR).forEach(removeIndicator);
     }
 
@@ -153,10 +267,20 @@
             sourceIcon.innerHTML || ''
         ].join('\u001f');
 
+        const ariaLabel = statusLabel ? `Buy status: ${statusLabel}` : 'Buy status';
+        indicator.removeAttribute('title');
         indicator.setAttribute('role', 'img');
-        indicator.setAttribute('aria-label', statusLabel ? `Buy status: ${statusLabel}` : 'Buy status');
+        indicator.setAttribute('tabindex', '0');
+        indicator.setAttribute('aria-label', ariaLabel);
         indicator.dataset.iconSignature = iconSignature;
         indicator.dataset.status = statusLabel;
+
+        if (activeTooltipOwner === indicator && tooltipEl) {
+            if (tooltipEl.textContent !== ariaLabel) {
+                tooltipEl.textContent = ariaLabel;
+            }
+            positionTooltip(indicator, tooltipEl);
+        }
 
         if (indicator.firstElementChild?.dataset?.sourceSignature === iconSignature) return;
 
@@ -167,6 +291,22 @@
         icon.classList.add(INDICATOR_ICON_CLASS);
         icon.dataset.sourceSignature = iconSignature;
         indicator.replaceChildren(icon);
+    }
+
+    function resolveRowStatus(rowKey, placementNumber, statusCells) {
+        if (statusCells.has(rowKey)) {
+            const liveStatus = readLiveStatusCell(statusCells.get(rowKey));
+            return liveStatus?.icon ? liveStatus : null;
+        }
+        if (placementNumber && statusesByPlacementNumber.has(placementNumber)) {
+            const bridgeStatus = statusesByPlacementNumber.get(placementNumber);
+            if (bridgeStatus?.icon) return bridgeStatus;
+        }
+        const snapshot = statusSnapshotsByRow.get(rowKey);
+        if (snapshot?.icon && (!placementNumber || !snapshot.placementNumber || snapshot.placementNumber === placementNumber)) {
+            return snapshot;
+        }
+        return null;
     }
 
     function apply() {
@@ -187,17 +327,20 @@
                 .map(cell => [getRowKey(cell, 'buyStatus-'), cell])
                 .filter(([rowKey]) => rowKey)
         );
-        captureStatusCells(statusCells);
-
         const nameCells = Array.from(document.querySelectorAll(NAME_CELL_SELECTOR));
+        const placementNumbersByRow = new Map();
+        nameCells.forEach(nameCell => {
+            const rowKey = getRowKey(nameCell, 'placementName-');
+            placementNumbersByRow.set(rowKey, getPlacementNumber(nameCell, rowKey));
+        });
+        captureStatusCells(statusCells, placementNumbersByRow);
+
         const retainedIndicators = new Set();
 
         nameCells.forEach(nameCell => {
             const rowKey = getRowKey(nameCell, 'placementName-');
-            const placementNumber = getPlacementNumber(nameCell, rowKey);
-            const status = statusSnapshotsByRow.has(rowKey)
-                ? statusSnapshotsByRow.get(rowKey)
-                : statusesByPlacementNumber.get(placementNumber);
+            const placementNumber = placementNumbersByRow.get(rowKey) || '';
+            const status = resolveRowStatus(rowKey, placementNumber, statusCells);
             let indicator = nameCell.querySelector(INDICATOR_SELECTOR);
 
             if (!status?.icon) {
@@ -219,6 +362,10 @@
             if (!retainedIndicators.has(indicator)) removeIndicator(indicator);
         });
 
+        if (activeTooltipOwner && !retainedIndicators.has(activeTooltipOwner)) {
+            hideTooltip();
+        }
+
         return retainedIndicators.size;
     }
 
@@ -230,6 +377,7 @@
             removeIndicators();
             return;
         }
+        hideTooltip();
         resetStatusContext();
         apply();
     }
@@ -240,6 +388,26 @@
         window.addEventListener('message', handleNativeStatusRows);
         window.addEventListener('hashchange', handleNavigation);
         window.addEventListener('popstate', handleNavigation);
+        document.addEventListener('mouseover', handleMouseOver);
+        document.addEventListener('mouseout', handleMouseOut);
+        document.addEventListener('focusin', handleFocusIn);
+        document.addEventListener('focusout', handleFocusOut);
+        document.addEventListener('keydown', handleKeyDown);
+        document.addEventListener('scroll', hideTooltip, true);
+        window.addEventListener('resize', hideTooltip);
+        if (typeof window.opsToolshedExtensionState?.subscribe === 'function') {
+            window.opsToolshedExtensionState.subscribe(active => {
+                if (active) {
+                    resetStatusContext();
+                    apply();
+                    return;
+                }
+                contextKey = '';
+                statusSnapshotsByRow.clear();
+                statusesByPlacementNumber = new Map();
+                removeIndicators();
+            });
+        }
         resetStatusContext();
         apply();
     }

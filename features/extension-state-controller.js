@@ -6,12 +6,12 @@
     const MASTER_KEY = 'allFeaturesDisabled';
     const STATE_EVENT = 'ops-toolshed:master-feature-state';
     const subscribers = new Set();
-    let resolveReady;
+    const { promise: ready, resolve: resolveReady } = Promise.withResolvers();
     let readySettled = false;
 
     const state = {
         disabled: true,
-        ready: new Promise(resolve => { resolveReady = resolve; }),
+        ready,
         isActive: () => state.disabled !== true,
         subscribe(listener) {
             if (typeof listener !== 'function') return () => {};
@@ -24,11 +24,13 @@
     window.opsToolshedExtensionState = state;
     document.documentElement?.classList.add('ops-toolshed-features-disabled');
     document.documentElement?.setAttribute('data-ops-toolshed-features-active', 'false');
+    document.documentElement?.setAttribute('data-ops-toolshed-features-resolved', 'false');
 
     function publish(disabled) {
         state.disabled = disabled === true;
         document.documentElement?.classList.toggle('ops-toolshed-features-disabled', state.disabled);
         document.documentElement?.setAttribute('data-ops-toolshed-features-active', String(!state.disabled));
+        document.documentElement?.setAttribute('data-ops-toolshed-features-resolved', 'true');
         document.dispatchEvent(new CustomEvent(STATE_EVENT, { detail: !state.disabled }));
         if (!readySettled) {
             readySettled = true;

@@ -9,7 +9,7 @@
         const target = document.getElementById('finance-timing-log');
         if (!target) return;
         const data = await chrome.storage.local.get({ [key]: [] });
-        const entries = Array.isArray(data[key]) ? data[key].slice().reverse() : [];
+        const entries = Array.isArray(data[key]) ? data[key].toReversed() : [];
         target.replaceChildren();
         if (!entries.length) { target.textContent = 'No Pending finance updates observed yet.'; return; }
         const list = document.createElement('ul');

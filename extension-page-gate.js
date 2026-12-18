@@ -6,7 +6,7 @@
     const allowWhenDisabled = gateScript?.dataset.allowWhenDisabled === 'true';
     const scriptsToLoad = (gateScript?.dataset.scripts || '').split(',').map(value => value.trim()).filter(Boolean);
     const moduleScripts = new Set((gateScript?.dataset.modules || '').split(',').map(value => value.trim()).filter(Boolean));
-    let resolveReady;
+    const { promise: ready, resolve: resolveReady } = Promise.withResolvers();
     let settled = false;
     let enabled = false;
 
@@ -14,7 +14,7 @@
     document.documentElement.style.visibility = 'hidden';
 
     const gate = {
-        ready: new Promise(resolve => { resolveReady = resolve; }),
+        ready,
         isEnabled: () => settled && enabled,
         async allow() {
             return gate.ready;

@@ -452,7 +452,7 @@
             if (key === 'metaText') {
                 if (state.metaReference && state.metaReference.accounts.length) renderAccountOptions(state.metaReference.accounts);
                 else {
-                    elements.accountOptions.innerHTML = '';
+                    elements.accountOptions.replaceChildren();
                     elements.accountScopePanel.classList.add('hidden');
                 }
             }
@@ -478,10 +478,10 @@
         const hasReference = Boolean(reference && reference.accounts && reference.accounts.length);
         elements.prismaScopePanel.classList.toggle('hidden', !hasReference);
         if (!hasReference) {
-            elements.prismaScopeComparison.innerHTML = '';
-            elements.matchedScopeAccounts.innerHTML = '';
+            elements.prismaScopeComparison.replaceChildren();
+            elements.matchedScopeAccounts.replaceChildren();
             elements.matchedScopeAccounts.classList.add('hidden');
-            elements.accountMappingOptions.innerHTML = '';
+            elements.accountMappingOptions.replaceChildren();
             return;
         }
         const reportMonths = new Set((state.report?.coverage?.metaMonths || []).map(month => String(month).slice(0, 7)));
@@ -547,7 +547,7 @@
         const savedOption = selectedMapping && !optionValues.has(selectedValue)
             ? `<option value="${escapeHtml(selectedValue)}">Saved: ${escapeHtml(mappingLabel(selectedMapping))} (not in this report)</option>`
             : '';
-        const orderedScopes = [...scopes].sort((left, right) => {
+        const orderedScopes = scopes.toSorted((left, right) => {
             const linkedDifference = Number(hasLinkedCampaign(right)) - Number(hasLinkedCampaign(left));
             if (linkedDifference) return linkedDifference;
             const accountDifference = Number(right.accountIds?.includes(account.id)) - Number(left.accountIds?.includes(account.id));
@@ -742,7 +742,7 @@
             state.metaTextSource = state.uploadedMetaText ? 'csv' : '';
         }
         state.apiSync = null;
-        elements.accountOptions.innerHTML = '';
+        elements.accountOptions.replaceChildren();
         elements.accountScopePanel.classList.add('hidden');
         renderReferenceStatus();
         updateMetaAdsReportingLink();
@@ -1117,7 +1117,7 @@
             return evidenceMatch && queryMatch;
         });
         if (!state.sort.key) return rows;
-        return [...rows].sort((left, right) => {
+        return rows.toSorted((left, right) => {
             const leftValue = left[state.sort.key];
             const rightValue = right[state.sort.key];
             const leftMissing = leftValue === null || leftValue === undefined || leftValue === '';
@@ -1130,7 +1130,7 @@
 
     function sortTableRows(rows, sort) {
         if (!sort.key) return rows;
-        return [...rows].sort((left, right) => {
+        return rows.toSorted((left, right) => {
             const leftValue = left[sort.key];
             const rightValue = right[sort.key];
             const leftMissing = leftValue === null || leftValue === undefined || leftValue === '';

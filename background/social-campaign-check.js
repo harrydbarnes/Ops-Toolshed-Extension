@@ -1,3 +1,6 @@
+import { campaignContext } from './abw-po-session.js';
+import { linkedReader, planLinks } from './social-linked.js';
+import { monthlyReader } from './social-monthly.js';
 import '../meta-report-api.js';
 import '../social-campaign-core.js';
 import { isFeatureModeActive } from './feature-mode.js';
@@ -29,17 +32,18 @@ function update(id, apply) {
     return work;
 }
 async function prisma(path, options = {}) {
+    const { context, ...request } = options;
     await allowed();
-    const response = await fetch(`${ORIGIN}${path}`, { ...options, credentials: 'include', redirect: 'error', ...(typeof AbortSignal.timeout === 'function' ? {signal: AbortSignal.timeout(30000)} : {}), headers: { Accept: 'application/json', 'Content-Type': 'application/json' } });
+    const response = await fetch(`${ORIGIN}${path}`, { ...request, credentials: 'include', redirect: 'error', ...(typeof AbortSignal.timeout === 'function' ? {signal: AbortSignal.timeout(30000)} : {}), headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...(context ? {'X-Requested-With':'XMLHttpRequest','x-mo-context':context} : {}) } });
     if (!response.ok) throw new Error(`Prisma returned HTTP ${response.status}. Check your signed-in Prisma session.`);
     return response.json();
 }
 const QUERY_FIELDS = ['placementType','supplierSite','placementName','positionDimensionCombo','flightStart','flightEnd','costMethod','plannedCost','rate','unitAmount','sellerName','eSellerSyncStatus','payableRate','supplierCost','billableRate','billableCost','margin','marginPercent','budgetClientCost','budgetPayableAmount','budgetCommissionAmount','supplierDiscount','budgetDiscountAmount','budgetDiscountAmountBillable','budgetAsbof','budgetOrigin','budgetTotalClientCostBillable','marketplaceKey'];
-export async function readPrismaCampaign(id) {
+export async function readPrismaCampaign(id, read = prisma) {
     if (!validId(id)) throw new Error('Choose a valid Prisma CP number.');
-    const campaign = await prisma(`/campaign-service/secure/campaign/publicforui/${id}`);
+    const campaign = await read(`/campaign-service/secure/campaign/publicforui/${id}`);
     if (campaign.publicId !== id || !/^\d+$/.test(String(campaign.id))) throw new Error('Prisma returned a different campaign.');
-    const grid = await prisma(`/campaign-service/secure/campaign/${campaign.id}/queryservice/mediaplan/hybrid/rc`, { method: 'PUT', body: JSON.stringify({ type: 'detailedHybrid', filter: { op: 'and', filters: [{ op: 'and', fields: [{ op: 'eq', id: 'onMediaPlan', value: 'true' }], alwaysApplied: true }] }, entity: 'Placement', sort: [{ id: 'placementName', dir: 'asc' }], fields: [...QUERY_FIELDS.map(id => ({id})), { id: 'programmaticPackageBudget', hidden: true }], filterByThisfeeOrderId: null, start: 0, end: 0 }) });
+    const grid = await read(`/campaign-service/secure/campaign/${campaign.id}/queryservice/mediaplan/hybrid/rc`, { method: 'PUT', body: JSON.stringify({ type: 'detailedHybrid', filter: { op: 'and', filters: [{ op: 'and', fields: [{ op: 'eq', id: 'onMediaPlan', value: 'true' }], alwaysApplied: true }] }, entity: 'Placement', sort: [{ id: 'placementName', dir: 'asc' }], fields: [...QUERY_FIELDS.map(id => ({id})), { id: 'programmaticPackageBudget', hidden: true }], filterByThisfeeOrderId: null, start: 0, end: 0 }) });
     return { campaign, ...globalThis.socialCampaignCore.extractBookings(grid) };
 }
 export async function setupSocialCheckAlarm() {
@@ -67,11 +71,16 @@ export async function setSocialMonitoring(id, monitor) {
     }
     return { status: 'success' };
 }
-export async function checkSocialCampaign(id, scheduled = false) {
+export async function checkSocialCampaign(id, scheduled = false, forceLinks = false) {
     enabled();
     if (!validId(id)) throw new Error('Choose a valid Prisma CP number.');
-    if (inFlight.has(id)) return inFlight.get(id);
-    const promise = performCheck(id, scheduled).finally(() => inFlight.delete(id));
+    if (inFlight.has(id)) {
+        const existing = await inFlight.get(id);
+        if ((forceLinks || scheduled) && existing?.results?.some(r=>r.linkScope?.state==='deferred'))
+            return checkSocialCampaign(id, scheduled, forceLinks);
+        return existing;
+    }
+    const promise = performCheck(id, scheduled, forceLinks).finally(() => inFlight.delete(id));
     inFlight.set(id, promise);
     return promise;
 }
@@ -99,17 +108,17 @@ async function readLinkedMetaSnapshot(group, client, verifiedAccounts) {
     return snapshot;
 }
 
-async function collectPrismaEvidence(group, campaign, originDetails) {
+async function collectPrismaEvidence(group, campaign, originDetails, read = prisma) {
     let links = null;
     const provider = group.bookings[0].providerId;
     if (/^\d+$/.test(provider)) {
-        try { links = await prisma(`/campaign-service/secure/campaign/${campaign.id}/placement/${provider}/accounts/${group.accountId}/campaigns/${group.campaignId}`); } catch (_) { /* Coverage stays explicitly unverified. */ }
+        try { links = await read(`/campaign-service/secure/campaign/${campaign.id}/placement/${provider}/accounts/${group.accountId}/campaigns/${group.campaignId}`); } catch (_) { /* Coverage stays explicitly unverified. */ }
     }
     const readDetail = async placementId => {
         if (!/^\d+$/.test(placementId)) return null;
         if (!originDetails.has(placementId)) {
             try {
-                const detail = await prisma(`/campaign-service/secure/campaign/${campaign.id}/placement/placementId/${placementId}`);
+                const detail = await read(`/campaign-service/secure/campaign/${campaign.id}/placement/placementId/${placementId}`);
                 originDetails.set(placementId, String(detail.id) === placementId && String(detail.campaignId) === String(campaign.id) ? detail : null);
             } catch (_) { originDetails.set(placementId, null); }
         }
@@ -118,7 +127,7 @@ async function collectPrismaEvidence(group, campaign, originDetails) {
     const prismaOrigins = [];
     for (const booking of group.bookings) {
         const placementId = booking.packageId || booking.placementId;
-        const parent = await readDetail(placementId), detail = await readDetail(booking.placementId);
+        const [parent,detail] = placementId===booking.placementId ? [await readDetail(placementId),originDetails.get(placementId)] : await Promise.all([readDetail(placementId),readDetail(booking.placementId)]);
         prismaOrigins.push({ placementNumber: booking.placementNumber, origin: /^[A-Z_]{1,40}$/.test(parent?.externalEntityOrigin || '') ? parent.externalEntityOrigin : null, sourceId: placementId });
         if (detail && String(detail.externalCampaignId) === group.campaignId && detail.campaignBudgetCurrencyCode === booking.currency && detail.flightStart === booking.start && typeof detail.isPlacementTrafficked === 'boolean' && ['increment_budget','replace_budget'].includes(detail.budgetControl) && detail.budgetOptimization === 'LIFETIME' && detail.budgetCost != null && Number(detail.budgetCost) === booking.budget) {
             booking.integration = { control:detail.budgetControl, trafficked:detail.isPlacementTrafficked };
@@ -158,12 +167,12 @@ async function appendDeliveryCandidates(result, group, snapshot, client, candida
     }
 }
 
-async function compareLinkedCampaign(group, snapshot, evidence, previous, client, candidateLists) {
+async function compareLinkedCampaign(group, snapshot, evidence, previous, client, candidateLists, initial) {
     const { links, prismaOrigins } = evidence;
     const result = globalThis.socialCampaignCore.compare(group, snapshot, links, previous);
     result.prismaOrigins = prismaOrigins;
     result.creation = null;
-    try { result.creation = await client.getCampaignCreation(snapshot.campaign); }
+    try { result.creation = initial ? initial.creation : await client.getCampaignCreation(snapshot.campaign); }
     catch (error) { if (error.metaCode === 190) throw error; }
     result.deliveryReview = globalThis.socialCampaignCore.deliveryReview(result, snapshot.campaign);
     result.candidates = [];
@@ -175,10 +184,11 @@ async function compareLinkedCampaign(group, snapshot, evidence, previous, client
     return result;
 }
 
-async function performCheck(id, scheduled) {
+async function performCheck(id, scheduled, forceLinks) {
     await allowed();
     const revision = revisions.get(id) || 0;
-    const old = (await records())[id] || {};
+    const known = await records();
+    const old = known[id] || {};
     if (scheduled && !old.monitor) return;
     let latestPrisma = null, failedLinks = [];
     try {
@@ -193,23 +203,74 @@ async function performCheck(id, scheduled) {
         if (groups.length) {
             const credentials = (await chrome.storage.local.get('socialBookingMetaApiCredentials'))?.socialBookingMetaApiCredentials || {};
             if (!credentials.accessToken) throw new Error('Save a Meta access token in Social Booking Checker to run the live comparison.');
-            const client = globalThis.metaReportApi.createClient({ accessToken: credentials.accessToken });
+            const source = globalThis.metaReportApi.createClient({ accessToken: credentials.accessToken });
+            const snapshots = new Map();
+            const client = { ...source, getCampaignSnapshot(key) {
+                if (!snapshots.has(key)) snapshots.set(key,source.getCampaignSnapshot(key));
+                return snapshots.get(key);
+            }};
+            // Native campaign search uses the signed-in workspace context.
+            const tabs = await Promise.resolve(chrome.tabs.query({url:ORIGIN+'/campaign-management/*'})).catch(()=>[]);
+            const tab = tabs?.find(item => typeof item.url==='string' &&
+                new URL(item.url).hash.match(/(?:^#|[&?])campaign-id=(CP[A-Z0-9]+)/)?.[1]===id && campaignContext(item));
+            const context = tab && campaignContext(tab);
+            const read = (path, options) => prisma(path,{...options,context});
+            const linked = linkedReader(data.campaign,read,cp=>readPrismaCampaign(cp,read),
+                (g,c)=>collectPrismaEvidence(g,c,originDetails,read));
+            const monthly = monthlyReader(data.campaign, read, known, linked.campaigns);
+            const pending = [];
             for (const group of groups) {
                 enabled();
                 try {
-                    const snapshot = await readLinkedMetaSnapshot(group, client, verifiedAccounts);
-                    const evidence = await collectPrismaEvidence(group, data.campaign, originDetails);
+                    const [snapshot,evidence] = await Promise.all([
+                        readLinkedMetaSnapshot(group, client, verifiedAccounts),
+                        collectPrismaEvidence(group, data.campaign, originDetails, read)
+                    ]);
                     const previous = old.results?.find(item => item.campaignId === group.campaignId);
-                    results.push(await compareLinkedCampaign(group, snapshot, evidence, previous, client, candidateLists));
+                    const result = await compareLinkedCampaign(group, snapshot, evidence, previous, client, candidateLists);
+                    try { await monthly(result, snapshot.dailySpend); }
+                    catch { result.warnings.push('Monthly comparison unavailable.'); }
+                    const refs = planLinks(result,evidence.links,scheduled || old.monitor || forceLinks);
+                    if (refs) pending.push(async () => {
+                        try {
+                            const combined = await linked.combine(group,refs,evidence.prismaOrigins);
+                            const full = await compareLinkedCampaign(combined.group,snapshot,combined.evidence,previous,client,candidateLists,result);
+                            if (!full.coverage) throw Error('Incomplete links');
+                            full.linkScope = {...result.linkScope,state:'combined'};
+                            try { await monthly(full,snapshot.dailySpend); }
+                            catch { full.warnings.push('Combined monthly comparison unavailable.'); }
+                            if (full.months?.some(row=>row.placements.length && row.actual==null))
+                                full.warnings.push('Some monthly Prisma amounts are unavailable. Check Actualise.');
+                            Object.assign(result,full);
+                        } catch (error) {
+                            if (error.metaCode===190 || !isFeatureModeActive()) throw error;
+                            result.linkScope.state='incomplete';
+                            result.warnings.push((error.linkReason || 'Could not verify all linked placements')+'. Showing this campaign only.');
+                        }
+                    });
+                    results.push(result);
                 } catch (error) {
                     if (error.metaCode === 190 || !isFeatureModeActive()) throw error;
                     linkFailures.push({ campaignId:group.campaignId, accountId:group.accountId, placements:group.bookings.map(item => item.placementNumber), message:checkErrorMessage(error), checkedAt:old.results?.find(item => item.campaignId === group.campaignId && item.accountId === group.accountId)?.checkedAt || (old.results?.some(item => item.campaignId === group.campaignId && item.accountId === group.accountId) ? old.checkedAt : old.linkFailures?.find(item => item.campaignId === group.campaignId && item.accountId === group.accountId)?.checkedAt || null) });
                 }
             }
+            if (pending.length && (revisions.get(id)||0)===revision) {
+                // Keep provisional data separate from the last successful monitoring result.
+                const key='socialPreview:'+id;
+                try {
+                    if (!scheduled) await chrome.storage.local.set({[key]:{
+                        campaignId:id,checkedAt:new Date().toISOString(),monitor:Boolean(old.monitor),
+                        results,linkFailures,unmatched:data.unmatched
+                    }}).catch(()=>{});
+                    for (const expand of pending) await expand();
+                } finally {
+                    if (!scheduled) await Promise.resolve(chrome.storage.local.remove?.(key)).catch(()=>{});
+                }
+            }
         }
         if (linkFailures.length && !results.length) throw Object.assign(new Error(linkFailures[0].message), {accountAccessMessage:linkFailures[0].message});
         await allowed();
-        const next = { campaignId: id, campaignName: data.campaign.campaignName || id, agencyId: data.campaign.agencyId, checkedAt: new Date().toISOString(), results, linkFailures, unmatched: data.unmatched, error: '', attemptedAt: new Date().toISOString() };
+        const next = { latestPrisma: null, campaignId: id, campaignName: data.campaign.campaignName || id, agencyId: data.campaign.agencyId, checkedAt: new Date().toISOString(), results, linkFailures, unmatched: data.unmatched, error: '', attemptedAt: new Date().toISOString() };
         if ((revisions.get(id) || 0) !== revision) return { ...next, monitor: false };
         const saved = await update(id, current => ({ ...current, ...next }));
         if (scheduled) await alertIfNeeded(id, saved, revision);
@@ -314,7 +375,7 @@ export async function handleSocialCheck(request, sender, sendResponse) {
             await chrome.tabs.create({ url: chrome.runtime.getURL('meta-access.html') });
             sendResponse({ status: 'success' });
         } else if ((ownPage || prismaTab) && request.operation === 'openMeta') sendResponse(await openMetaCampaign(request.campaignId, request.metaCampaignId, request.accountId));
-        else if ((ownPage || prismaTab) && request.operation === 'check') sendResponse({ status: 'success', record: await checkSocialCampaign(request.campaignId) });
+        else if ((ownPage || prismaTab) && request.operation === 'check') sendResponse({ status: 'success', record: await checkSocialCampaign(request.campaignId, false, request.forceLinks === true) });
         else if ((ownPage || prismaTab) && request.operation === 'monitor') sendResponse(await setSocialMonitoring(request.campaignId, request.monitor));
         else throw new Error('Unsupported campaign check request.');
     } catch (error) { sendResponse({ status: 'error', message: error.message }); }

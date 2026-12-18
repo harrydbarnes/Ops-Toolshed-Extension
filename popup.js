@@ -215,6 +215,7 @@ document.addEventListener('DOMContentLoaded', function() {
         });
         campaignInput.addEventListener('keydown', event => {
             if (event.key === 'Enter') {
+                if (event.isComposing || event.keyCode === 229) return;
                 event.preventDefault();
                 handleGenerateUrl();
             }

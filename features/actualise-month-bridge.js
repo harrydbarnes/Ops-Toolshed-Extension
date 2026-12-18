@@ -25,7 +25,10 @@
     if (window[INSTALL_FLAG]) return;
     window[INSTALL_FLAG] = true;
     let latestEvidence = null;
+    let pendingEvidence = null;
     let featureModeActive = document.documentElement?.getAttribute('data-ops-toolshed-features-active') === 'true';
+    let featureModeResolved = featureModeActive ||
+        document.documentElement?.getAttribute('data-ops-toolshed-features-resolved') === 'true';
     let xhrPatch = null;
     let fetchPatch = null;
     let exportCaptureToken = null;
@@ -33,8 +36,16 @@
     let exportCapturePatch = null;
 
     document.addEventListener(MASTER_EVENT, event => {
+        featureModeResolved = true;
         featureModeActive = event.detail === true;
         updateInterceptors();
+        if (featureModeActive && pendingEvidence) {
+            const buffered = pendingEvidence;
+            pendingEvidence = null;
+            publishEvidence(buffered.requestMonth, buffered.responseText, buffered.requestUrl);
+        } else if (!featureModeActive) {
+            pendingEvidence = null;
+        }
     });
 
     function normalizeMonth(value) {
@@ -68,6 +79,10 @@
 
     function isBridgeActive() {
         return featureModeActive && isActualiseRoute();
+    }
+
+    function shouldInterceptActualiseTraffic() {
+        return (featureModeActive || !featureModeResolved) && isActualiseRoute();
     }
 
     function parseRequestBody(body) {
@@ -175,6 +190,10 @@
     }
 
     function publishEvidence(requestMonth, responseText, requestUrl) {
+        if (!featureModeResolved && isActualiseRoute()) {
+            pendingEvidence = { requestMonth, responseText, requestUrl };
+            return;
+        }
         if (!isBridgeActive()) return;
 
         let payload;
@@ -404,7 +423,7 @@
         const originalSend = prototype.send;
         const xhrStates = new WeakMap();
         const wrappedOpen = function(method, url, ...rest) {
-            if (isBridgeActive() && isActualiseRequest(url)) {
+            if (shouldInterceptActualiseTraffic() && isActualiseRequest(url)) {
                 xhrStates.set(this, { method, url });
             } else {
                 xhrStates.delete(this);
@@ -414,7 +433,7 @@
 
         const wrappedSend = function(body) {
             const state = xhrStates.get(this);
-            if (isBridgeActive() && state && isActualiseRequest(state.url)) {
+            if (shouldInterceptActualiseTraffic() && state && isActualiseRequest(state.url)) {
                 const requestMonth = getRequestMonth(body);
                 if (!requestMonth) return originalSend.call(this, body);
                 this.addEventListener('load', () => {
@@ -461,7 +480,7 @@
             const url = typeof input === 'string'
                 ? input
                 : (input instanceof URL ? input.href : input?.url);
-            if (!isBridgeActive() || !isActualiseRequest(url)) {
+            if (!shouldInterceptActualiseTraffic() || !isActualiseRequest(url)) {
                 const responsePromise = originalFetch.apply(this, arguments);
                 if (responsePromise && typeof responsePromise.catch === 'function') {
                     responsePromise.catch(() => {});
@@ -496,13 +515,14 @@
     }
 
     function updateInterceptors() {
-        if (isBridgeActive()) {
+        if (shouldInterceptActualiseTraffic()) {
             installXhrBridge();
             installFetchBridge();
             return;
         }
 
         latestEvidence = null;
+        pendingEvidence = null;
         removeExportCapture();
         removeXhrBridge();
         removeFetchBridge();
